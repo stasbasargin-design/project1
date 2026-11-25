@@ -4,7 +4,7 @@ android {
     namespace = "ru.eazia.imax"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "ru.eazia.imax"
+        applicationId "ru.eazia.imax.mobile"
         versionCode 2910
         versionName "2.9.10"
         minSdkVersion rootProject.ext.minSdkVersion

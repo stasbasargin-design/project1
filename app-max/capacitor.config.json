@@ -1,5 +1,5 @@
 {
-  "appId": "ru.eazia.imax",
-  "appName": "I-MAX",
+  "appId": "ru.eazia.imax.mobile",
+  "appName": "I-MAX Mobile",
   "webDir": "dist"
 }

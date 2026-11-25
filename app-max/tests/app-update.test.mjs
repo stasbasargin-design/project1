@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync,writeFileSync,readFileSync,rmSync,symlinkSync,unlinkSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,writeFileSync,readFileSync,rmSync,symlinkSync,unlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';import {join} from 'node:path';import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';import {createServer} from 'node:http';import {spawn} from 'node:child_process';
 const root=fileURLToPath(new URL('../',import.meta.url)),folder=mkdtempSync(join(tmpdir(),'imax-update-server-'));
@@ -17,6 +17,15 @@ try{
     bytes:data.length,sha256:createHash('sha256').update(data).digest('hex'),signerSha256:'a'.repeat(64),commit:'b'.repeat(40),minSdk:24,notes:['Обновление приложения']};
   const save=value=>writeFileSync(join(folder,'latest.json'),JSON.stringify(value));save(manifest);
   const latest=await request('latest.json');assert.equal(latest.status,200);assert.equal(latest.headers.get('cache-control'),'no-store');assert.deepEqual(await latest.json(),manifest);
+  const mobileDir=join(folder,'mobile');mkdirSync(mobileDir);
+  const mobileManifest={...manifest,packageName:'ru.eazia.imax.mobile',inviteLegacy:true};
+  const mobileFile=join(mobileDir,'latest.json');
+  writeFileSync(join(mobileDir,file),data);writeFileSync(mobileFile,JSON.stringify(mobileManifest));
+  assert.deepEqual(await(await request('mobile/latest.json')).json(),mobileManifest);
+  assert.equal((await request('mobile/')).url,base+'/updates/android/mobile/'+file);
+  assert.equal((await(await request('latest.json')).json()).packageName,'ru.eazia.imax');
+  writeFileSync(mobileFile,JSON.stringify(manifest));assert.equal((await request('mobile/latest.json')).status,503);
+  save(mobileManifest);assert.equal((await request('latest.json')).status,503);save(manifest);
   const apk=await request(file);assert.equal(apk.status,200);assert.equal(apk.headers.get('content-type'),'application/vnd.android.package-archive');assert.deepEqual(Buffer.from(await apk.arrayBuffer()),data);
   const head=await fetch(base+'/updates/android/'+file,{method:'HEAD'});assert.equal(head.status,200);assert.equal(head.headers.get('content-length'),String(data.length));assert.equal(await head.text(),'');
   assert.equal((await fetch(base+'/updates/android/latest.json',{method:'POST',body:'{}'})).status,405);

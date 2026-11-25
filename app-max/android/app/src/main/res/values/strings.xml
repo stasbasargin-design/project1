@@ -1,8 +1,8 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">I-MAX</string>
-    <string name="title_activity_main">I-MAX</string>
-    <string name="package_name">ru.eazia.imax</string>
-    <string name="custom_url_scheme">ru.eazia.imax</string>
+    <string name="app_name">I-MAX Mobile</string>
+    <string name="title_activity_main">I-MAX Mobile</string>
+    <string name="package_name">ru.eazia.imax.mobile</string>
+    <string name="custom_url_scheme">ru.eazia.imax.mobile</string>
     <string name="default_notification_channel_id">i-max-events</string>
 </resources>

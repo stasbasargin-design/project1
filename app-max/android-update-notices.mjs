@@ -6,22 +6,31 @@ export function olderAndroidVersion(installed,released){
   for(let n=0;n<3;n++){if(a[n]!==b[n])return a[n]<b[n];}return false;
 }
 const identity=release=>`${release.versionCode}|${release.commit}|${release.sha256}`;
-function permitted(release){return release?.enabled===true&&release.notify===true&&release.packageName==='ru.eazia.imax'
+function permitted(release, migration){
+  const intendedRelease = migration
+    ? release?.packageName==='ru.eazia.imax.mobile' && release.inviteLegacy===true && release.version==='2.9.10' && release.versionCode===2910
+    : release?.packageName==='ru.eazia.imax' && release.notify===true;
+  return release?.enabled===true && intendedRelease
   &&version(release.version)&&Number.isSafeInteger(release.versionCode)&&release.versionCode>0&&release.versionCode<=2100000000
   &&/^[a-f0-9]{64}$/.test(release.sha256||'')&&/^[a-f0-9]{40}$/.test(release.commit||'');}
 
 // At-most-once attempts are persisted before contacting FCM. A lost FCM reply
 // stays uncertain, never silently replays. In-app version checks remain the fallback.
 export class AndroidUpdateNotices{
-  constructor({registry,environment,release,verify,send}){Object.assign(this,{registry,environment,release,verify,send});this.active=null;}
+  constructor({registry,environment,release,verify,send,migration=false}){Object.assign(this,{registry,environment,release,verify,send,migration});this.active=null;}
   run(){if(this.active)return this.active;this.active=this.execute().finally(()=>{this.active=null;});return this.active;}
   async execute(){
     const summary={attempted:0,sent:0,failed:0,skipped:0};
     if(!this.registry||!['test','production'].includes(this.environment))return summary;
-    const release=await this.release();if(!permitted(release))return summary;
+    const release=await this.release();if(!permitted(release,this.migration))return summary;
+    const type=this.migration?'mobile_install_invitation':'app_update_available';
+    const namespace=this.migration?'mobile-install':'apk-update';
+    const installAddress=this.environment==='production'
+      ? 'ea-itus.ru/p/max-service/updates/android/mobile/'
+      : 'max-test.ea-itus.ru/updates/android/mobile/';
     let verified=false;
     for(const {key} of await this.registry.androidInstallations()){
-      const receipt=hash('apk-update|'+this.environment+'|'+key+'|'+release.versionCode);
+      const receipt=hash(namespace+'|'+this.environment+'|'+key+'|'+release.versionCode);
       if(await this.registry.read(receipt)){summary.skipped++;continue;}
       const initial=await this.registry.read(key);
       if(!initial?.enabled||initial.environment!==this.environment||!olderAndroidVersion(initial.androidUpdate?.version,release.version)){summary.skipped++;continue;}
@@ -29,14 +38,15 @@ export class AndroidUpdateNotices{
       const claimed=await this.registry.locked(receipt,async()=>{
         if(await this.registry.read(receipt))return null;
         const latest=await this.release(),record=await this.registry.read(key);
-        if(!permitted(latest)||identity(latest)!==identity(release)||!record?.enabled||record.environment!==this.environment
+        if(!permitted(latest,this.migration)||identity(latest)!==identity(release)||!record?.enabled||record.environment!==this.environment
           ||!olderAndroidVersion(record.androidUpdate?.version,release.version))return null;
-        const routing=await this.registry.recipient('android',record.androidUpdate.token,this.environment,{type:'app_update_available'});
+        const routing=await this.registry.recipient('android',record.androidUpdate.token,this.environment,{type});
         if(!routing||routing.legacy||routing.activationId!==record.activationId)return null;
-        const eventId='apk-update-'+receipt;
+        const eventId=namespace+'-'+receipt;
         await this.registry.write(receipt,{state:'attempted',versionCode:release.versionCode,environment:this.environment,at:new Date().toISOString()});
-        return {token:record.androidUpdate.token,data:{type:'app_update_available',eventId,version:release.version,versionCode:String(release.versionCode),...routing,
-          itusTitle:'Обновление I-MAX '+release.version,itusBody:'Доступна новая версия. Откройте I-MAX → Настройки → Проверить обновление. Удалять приложение не нужно.'}};
+        return {token:record.androidUpdate.token,data:{type,eventId,version:release.version,versionCode:String(release.versionCode),...routing,
+          itusTitle:this.migration?'Установите I-MAX Mobile рядом с I-MAX':'Обновление I-MAX '+release.version,
+          itusBody:this.migration?'Оставьте I-MAX 2.9.9 на телефоне. Дождитесь отправки файлов в старом приложении. Для установки второго приложения откройте в браузере '+installAddress:'Доступна новая версия. Откройте I-MAX → Настройки → Проверить обновление. Удалять приложение не нужно.'}};
       });
       if(!claimed){summary.skipped++;continue;}
       summary.attempted++;

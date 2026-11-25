@@ -69,46 +69,68 @@ const webPushRegistrationRoutes = new Set(['/notifications/push/subscribe', '/no
 // Only the release operator can write this directory. No upload/admin HTTP route.
 const androidUpdatesDir = resolve(process.env.APP_UPDATES_DIR || join(root, '..',
   webPushContext === 'test' ? 'itus-max-updates-test' : 'itus-max-updates'));
-function androidRelease() {
+const mobileUpdatesDir = join(androidUpdatesDir, 'mobile');
+const mobilePackage = 'ru.eazia.imax.mobile';
+function androidRelease(directory = androidUpdatesDir) {
+  const mobile = directory === mobileUpdatesDir;
   let raw;
   try {
-    const path = join(androidUpdatesDir, 'latest.json');
-    if (lstatSync(androidUpdatesDir).isSymbolicLink() || lstatSync(path).isSymbolicLink() || statSync(path).size > 32768) throw Error('Invalid manifest');
+    const path = join(directory, 'latest.json');
+    if (lstatSync(androidUpdatesDir).isSymbolicLink() || lstatSync(directory).isSymbolicLink() || lstatSync(path).isSymbolicLink() || statSync(path).size > 32768) throw Error('Invalid manifest');
     raw = JSON.parse(readFileSync(path, 'utf8'));
   } catch (error) { if (error.code === 'ENOENT') return {enabled:false}; throw error; }
   if (raw.enabled === false) return {enabled:false};
-  if (raw.schema !== 1 || raw.packageName !== 'ru.eazia.imax' || !/^\d+\.\d+\.\d+$/.test(raw.version)
+  if (raw.schema !== 1 || raw.packageName !== (mobile ? mobilePackage : 'ru.eazia.imax') || !/^\d+\.\d+\.\d+$/.test(raw.version)
     || !Number.isSafeInteger(raw.versionCode) || raw.versionCode < 1 || raw.versionCode > 2100000000
     || raw.fileName !== `I-MAX-${raw.version}.apk` || !/^[a-f0-9]{64}$/.test(raw.sha256)
     || !/^[a-f0-9]{64}$/.test(raw.signerSha256) || !/^[a-f0-9]{40}$/.test(raw.commit)
     || !Number.isSafeInteger(raw.bytes) || raw.bytes < 1 || raw.bytes > 256*1024*1024
     || raw.minSdk !== 24 || !Array.isArray(raw.notes) || raw.notes.length > 8
     || raw.notes.some(note => typeof note !== 'string' || note.length > 400)) throw Error('Invalid release');
-  const file = join(androidUpdatesDir, raw.fileName), stats = lstatSync(file);
+  const file = join(directory, raw.fileName), stats = lstatSync(file);
   if (!stats.isFile() || stats.isSymbolicLink() || stats.size !== raw.bytes) throw Error('Incomplete APK');
   return {enabled:true,schema:1,packageName:raw.packageName,version:raw.version,versionCode:raw.versionCode,
     fileName:raw.fileName,sha256:raw.sha256,signerSha256:raw.signerSha256,commit:raw.commit,
-    bytes:raw.bytes,minSdk:24,notes:raw.notes,...(raw.notify===true?{notify:true}:{})};
+    bytes:raw.bytes,minSdk:24,notes:raw.notes,...(mobile && raw.inviteLegacy===true?{inviteLegacy:true}:{}),...(raw.notify===true?{notify:true}:{})};
 }
-const androidUpdateNotices=new AndroidUpdateNotices({registry:pushInstallations,environment:webPushContext,release:androidRelease,
-  verify:async release=>{const hash=createHash('sha256');for await(const chunk of createReadStream(join(androidUpdatesDir,release.fileName)))hash.update(chunk);if(hash.digest('hex')!==release.sha256)throw Error('APK_HASH_MISMATCH');},
-  send:async ({token,data})=>(await firebaseMessaging()).send({token,data,android:{priority:'high',ttl:24*60*60*1000}})});
-function announceAndroidUpdate(){void androidUpdateNotices.run().then(result=>{if(result.attempted)console.log(`[apk-update] attempted=${result.attempted} sent=${result.sent} uncertain=${result.failed}`);}).catch(()=>console.warn('[apk-update] release check failed'));}
+function createReleaseNotices(directory, migration=false) {
+  return new AndroidUpdateNotices({
+    registry: pushInstallations,
+    environment: webPushContext,
+    migration,
+    release: () => androidRelease(directory),
+    verify: async release => {
+      const hash = createHash('sha256');
+      for await (const chunk of createReadStream(join(directory,release.fileName))) hash.update(chunk);
+      if (hash.digest('hex') !== release.sha256) throw Error('APK_HASH_MISMATCH');
+    },
+    send: async ({token,data}) => (await firebaseMessaging()).send({token,data,android:{priority:'high',ttl:24*60*60*1000}})
+  });
+}
+
+const releaseNotices=[createReleaseNotices(androidUpdatesDir),createReleaseNotices(mobileUpdatesDir,true)];
+function announceAndroidUpdate(){for(const notices of releaseNotices)void notices.run().then(result=>{if(result.attempted)console.log(`[apk-update] attempted=${result.attempted} sent=${result.sent} uncertain=${result.failed}`);}).catch(()=>console.warn('[apk-update] release check failed'));}
 async function serveAndroidUpdate(req,res,pathname) {
   if (!pathname.startsWith('/updates/android/')) return false;
   if (!['GET','HEAD'].includes(req.method)) { json(res,405,{success:false,error:{code:'METHOD_NOT_ALLOWED'}});return true; }
   try {
-    const release = androidRelease();
-    if (pathname === '/updates/android/latest.json') {
+    const mobile = pathname.startsWith('/updates/android/mobile/');
+    const prefix = mobile ? '/updates/android/mobile/' : '/updates/android/';
+    const directory = mobile ? mobileUpdatesDir : androidUpdatesDir;
+    const release = androidRelease(directory);
+    if (pathname === prefix+'latest.json') {
       const data=Buffer.from(JSON.stringify(release));
       res.writeHead(200,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','Content-Length':data.length,'X-Content-Type-Options':'nosniff'});
       res.end(req.method === 'HEAD' ? undefined : data);return true;
     }
-    if (!release.enabled || pathname !== '/updates/android/'+release.fileName) { json(res,404,{success:false});return true; }
+    if (mobile && pathname === prefix && release.enabled) {
+      res.writeHead(302,{'Location':release.fileName,'Cache-Control':'no-store'});res.end();return true;
+    }
+    if (!release.enabled || pathname !== prefix+release.fileName) { json(res,404,{success:false});return true; }
     res.writeHead(200,{'Content-Type':'application/vnd.android.package-archive','Content-Length':release.bytes,
       'Content-Disposition':`attachment; filename="${release.fileName}"`,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'});
     if (req.method === 'HEAD') res.end();
-    else await pipeline(createReadStream(join(androidUpdatesDir,release.fileName)),res);
+    else await pipeline(createReadStream(join(directory,release.fileName)),res);
   } catch {
     if (!res.headersSent) json(res,503,{enabled:false,error:{code:'UPDATE_UNAVAILABLE'}});
     else res.destroy();

@@ -57,5 +57,14 @@ try{
  let next={...release,version:'2.9.9',versionCode:2909,notify:false};
  const toggled=new AndroidUpdateNotices({registry:other,environment:'production',release:()=>next,verify:async()=>{},send:async()=>switchSends++});
  await toggled.run();assert.equal(switchSends,1,'deploy without notify never sends');next={...next,notify:true};await toggled.run();assert.equal(switchSends,2);
+ const invitations=[];
+ const migration={...release,version:'2.9.10',versionCode:2910,packageName:'ru.eazia.imax.mobile',inviteLegacy:true};
+ const invite=offer=>new AndroidUpdateNotices({registry:other,environment:'production',migration:true,release:()=>offer,verify:async()=>{},send:async m=>invitations.push(m)});
+ await invite({...migration,inviteLegacy:false}).run();assert.equal(invitations.length,0);
+ await invite(release).run();assert.equal(invitations.length,0);
+ await Promise.all([invite(migration).run(),invite(migration).run()]);
+ assert.equal(invitations.length,1);assert.equal(invitations[0].data.type,'mobile_install_invitation');
+ assert.match(invitations[0].data.itusBody,/Оставьте I-MAX 2.9.9/);
+ assert.match(invitations[0].data.itusBody,/updates\/android\/mobile\//);
  console.log('APK release Push: only older confirmed Android registrations, equal/newer/unknown/web/paused skipped, durable concurrent deduplication, token rotation, lost FCM reply, environment switch and APK hash gate passed.');
 }finally{await rm(directory,{recursive:true,force:true});}

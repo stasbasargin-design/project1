@@ -6,14 +6,14 @@ import java.security.MessageDigest;
 
 /** Pure policy shared by the Android updater and executable JVM tests. */
 public final class UpdatePolicy {
-    public static final String BASE = "https://ea-itus.ru/p/max-service/updates/android/";
+    public static final String BASE = "https://ea-itus.ru/p/max-service/updates/android/mobile/";
     public static final long MAX_BYTES = 256L * 1024 * 1024;
     public static void validate(String version, long code, String file, long size, String hash,
                                 String signer, String commit, String packageName, int minSdk) throws IOException {
         if (!version.matches("[0-9]+\\.[0-9]+\\.[0-9]+") || code < 1 || code > 2100000000L
             || !file.equals("I-MAX-" + version + ".apk") || size < 1 || size > MAX_BYTES
             || !hash.matches("[a-f0-9]{64}") || !signer.matches("[a-f0-9]{64}")
-            || !commit.matches("[a-f0-9]{40}") || !packageName.equals("ru.eazia.imax") || minSdk != 24)
+            || !commit.matches("[a-f0-9]{40}") || !packageName.equals("ru.eazia.imax.mobile") || minSdk != 24)
             throw new IOException("UPDATE_INVALID_MANIFEST");
     }
     public static URI endpoint(String file) throws IOException {
