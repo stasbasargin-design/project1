@@ -8,11 +8,40 @@
     {
       "client_info": {
         "mobilesdk_app_id": "1:701074714631:android:a719fa2a290c9b54d5faa2",
-        "android_client_info": { "package_name": "ru.eazia.imax" }
+        "android_client_info": {
+          "package_name": "ru.eazia.imax"
+        }
       },
       "oauth_client": [],
-      "api_key": [{ "current_key": "AIzaSyCYrlEy_2phxAIATCwhQXIKviO72akrQCU" }],
-      "services": { "appinvite_service": { "other_platform_oauth_client": [] } }
+      "api_key": [
+        {
+          "current_key": "AIzaSyCYrlEy_2phxAIATCwhQXIKviO72akrQCU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:701074714631:android:91b2c21c71af708ed5faa2",
+        "android_client_info": {
+          "package_name": "ru.eazia.imax.mobile"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCYrlEy_2phxAIATCwhQXIKviO72akrQCU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
     }
   ],
   "configuration_version": "1"
