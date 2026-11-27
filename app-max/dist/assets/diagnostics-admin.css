@@ -2,3 +2,19 @@
 :root .brand{white-space:nowrap;flex-shrink:0}td{overflow-wrap:anywhere}@media(max-width:600px){.table-wrap{overflow:visible}table,tbody,tr,td{display:block}thead{display:none}tr{padding:14px;border-top:1px solid #e0e4e9}td{border:0;padding:6px 0}td:nth-child(4)::before{content:'Последний контакт: ';color:#617080}td:nth-child(5)::before{content:'Последний успех 1С: ';color:#617080}td:nth-child(6)::before{content:'Очередь файлов — ';color:#617080}td:last-child button{width:100%}}
 
 .tag.recovering,.tag.waiting{background:#fff2d8;color:#92611a}@media(max-width:600px){td:nth-child(7)::before{content:"Сеть: ";color:#617080}}
+
+.server-error {
+ display:grid;
+ grid-template-columns:minmax(0,1fr) auto;
+ gap:4px 16px;
+ align-items:start;
+}
+.server-error-heading,.server-error-meta,.server-error-reason {grid-column:1;overflow-wrap:anywhere}
+.server-error-heading {display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px}
+.server-error-meta {color:#536170}
+.server-error-reason {white-space:pre-wrap}
+.server-error button {grid-column:2;grid-row:1 / span 3;font-size:13px}
+@media(max-width:600px) {
+ .server-error {grid-template-columns:minmax(0,1fr);gap:6px}
+ .server-error button {grid-column:1;grid-row:auto;justify-self:start}
+}
