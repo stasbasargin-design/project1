@@ -22,7 +22,7 @@
   const states=new Map(),requests=new Map();let active=null,flushJob=null,flushTimer=null,failures=0,nextAttempt=0,destroyed=false;
   const networkSnapshot=()=>{
    const native=root.ITUS_CONNECTION_CLIENT?.snapshot?.(),type=native?.type||root.navigator?.connection?.type;
-   return {network:['wifi','cellular','ethernet','none','unknown'].includes(type)?type:'unknown',networkValidated:typeof native?.validated==='boolean'?native.validated:null,networkMetered:typeof native?.metered==='boolean'?native.metered:null,networkVpn:native?.vpn===true};
+   return {serverRoute:root.ITUS_SERVER_ROUTE?.last()||'',network:['wifi','cellular','ethernet','none','unknown'].includes(type)?type:'unknown',networkValidated:typeof native?.validated==='boolean'?native.validated:null,networkMetered:typeof native?.metered==='boolean'?native.metered:null,networkVpn:native?.vpn===true};
   };
   function current(){
    const c=context();if(!c?.userId)return null;

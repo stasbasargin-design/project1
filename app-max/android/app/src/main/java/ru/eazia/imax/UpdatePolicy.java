@@ -6,7 +6,7 @@ import java.security.MessageDigest;
 
 /** Pure policy shared by the Android updater and executable JVM tests. */
 public final class UpdatePolicy {
-    public static final String BASE = "https://ea-itus.ru/p/max-service/updates/android/mobile/";
+    public static final String BASE = "https://i-max.eazia.ru/updates/android/mobile/";
     public static final long MAX_BYTES = 256L * 1024 * 1024;
     public static void validate(String version, long code, String file, long size, String hash,
                                 String signer, String commit, String packageName, int minSdk) throws IOException {

@@ -2,13 +2,63 @@
  'use strict';
  const $=id=>document.getElementById(id),labels={online:'Есть связь',starting:'Подключение',recovering:'Восстанавливаем связь',waiting:'Ожидает ответ','operation-error':'Ошибка операции','network-error':'Сетевой сбой','app-error':'Ошибка приложения',background:'В фоне','no-signal':'Нет свежих данных','signed-out':'Вышел из аккаунта'};
  const networkLabel=value=>({wifi:'Wi-Fi',cellular:'Мобильная сеть',ethernet:'Кабель',none:'Без сети',unknown:'Не определена'}[value]||'Не определена');
- const networkText=value=>(value.networkFrom&&value.networkFrom!==value.network?networkLabel(value.networkFrom)+' → ':'')+networkLabel(value.network)+(value.networkVpn?' · VPN':'')+(value.networkValidated===false?' · интернет не подтверждён Android':'')+(value.transport?' · '+(value.transport==='native'?'Android HTTPS':'WebView / браузер'):'');
+ const networkText=value=>(value.networkFrom&&value.networkFrom!==value.network?networkLabel(value.networkFrom)+' → ':'')+networkLabel(value.network)+({office:' · внутренний адрес',public:' · внешний адрес',offline:' · нет сети'}[value.serverRoute]||'')+(value.networkVpn?' · VPN':'')+(value.networkValidated===false?' · интернет не подтверждён Android':'')+(value.transport?' · '+(value.transport==='native'?'Android HTTPS':'WebView / браузер'):'');
  const hasErrors=r=>Number(r.recentErrorCount)>0||r.status.endsWith('error');
  let data={devices:[],server:{minutes:[],errors:[]}},busy=false,currentDetail=null;
  const date=value=>value?new Date(value).toLocaleString('ru-RU',{timeZone:'Asia/Yekaterinburg',hour12:false}):'—';
  function node(tag,text,className){const e=document.createElement(tag);if(text!==undefined)e.textContent=String(text);if(className)e.className=className;return e;}
  function append(parent,...children){for(const child of children)parent.append(child);return parent;}
  function tag(text,kind){return node('span',text,'tag '+kind);}
+ function serverErrorCard(record){
+  const environment={production:'Боевая 1С',test:'Тестовая 1С'}[record.environment]||'Не указан';
+  const result=!record.status?'Нет HTTP-ответа':record.status>=400?'Ошибка HTTP':'Ошибка операции в 1С';
+  const http=record.status?'HTTP '+record.status:'Без HTTP-ответа';
+  const code=record.code||'—';
+  const duration=Number.isFinite(record.durationMs)?record.durationMs+' мс':'—';
+  const reason=record.oneCReason||'Расшифровка не записана';
+  const copy=node('button','Скопировать ошибку');
+  copy.type='button';
+  copy.setAttribute('aria-live','polite');
+  let resetLabel;
+  copy.addEventListener('click',async()=>{
+   const report=[
+    'I-MAX · '+result,
+    'Время (Екатеринбург): '+date(record.at),
+    'Контур: '+environment,
+    'Маршрут: '+record.route,
+    http,
+    'Код: '+code,
+    'Длительность: '+duration,
+    'Причина от 1С: '+reason
+   ].join('\n');
+   try{
+    await navigator.clipboard.writeText(report);
+    copy.textContent='Ошибка скопирована';
+   }catch{
+    copy.textContent='Не удалось скопировать';
+   }
+   clearTimeout(resetLabel);
+   resetLabel=setTimeout(()=>{copy.textContent='Скопировать ошибку';},2500);
+  });
+  const heading=append(node('div',undefined,'server-error-heading'),node('strong',result),node('code',record.route));
+  const meta=[date(record.at),environment,http,'Код: '+code,duration].join(' · ');
+  return append(node('article',undefined,'server-error'),heading,
+   node('span',meta,'server-error-meta'),
+   append(node('div',undefined,'server-error-reason'),node('strong','Причина от 1С: '),node('span',reason)),
+   copy);
+ }
+ function renderServerErrors(records){
+  const list=$('serverErrors'),previous=Array.from(list.children);
+  for(const [index,record] of records.entries()){
+   // A refresh can insert errors at the top. Keep existing buttons and text selections in place.
+   const key=JSON.stringify([record.at,record.environment,record.route,record.status,record.code,record.durationMs,record.oneCReason]);
+   const oldIndex=previous.findIndex(card=>card.recordKey===key);
+   const card=oldIndex<0?serverErrorCard(record):previous.splice(oldIndex,1)[0];
+   card.recordKey=key;
+   if(card!==list.children[index])list.insertBefore(card,list.children[index]||null);
+  }
+  for(const stale of previous)stale.remove();
+ }
  function rows(){return data.devices.filter(r=>(!$('environment').value||r.environment===$('environment').value)&&(!$('platform').value||r.platform===$('platform').value)&&(!$('status').value||($('status').value==='error'?hasErrors(r):r.status===$('status').value))&&(! $('search').value||[r.name,r.userId,r.version].join(' ').toLocaleLowerCase('ru-RU').includes($('search').value.toLocaleLowerCase('ru-RU'))));}
  function render(){
   const records=rows().sort((a,b)=>Number(hasErrors(b))-Number(hasErrors(a))||a.name.localeCompare(b.name,'ru'));
@@ -27,7 +77,8 @@
   }
   const minutes=data.server.minutes.filter(r=>!$('environment').value||r.environment===$('environment').value),count=minutes.reduce((n,r)=>n+r.count,0),failed=minutes.reduce((n,r)=>n+r.failed,0),application=minutes.reduce((n,r)=>n+r.applicationErrors,0),time=minutes.reduce((n,r)=>n+r.totalMs,0);
   $('serverSummary').replaceChildren(...[`${count} запросов`,`${failed} HTTP 5xx`,`${application} ошибок внутри JSON`,`${count?Math.round(time/count):0} мс — среднее время`].map(x=>node('span',x)));
-  const errors=data.server.errors.filter(r=>!$('environment').value||r.environment===$('environment').value).slice(-10).reverse();$('serverErrors').replaceChildren(...errors.map(r=>append(node('div',undefined,'server-error'),node('span',date(r.at)+' · HTTP '+r.status+' · '+r.code+' · '+r.durationMs+' мс'),node('code',r.route))));
+  const errors=data.server.errors.filter(r=>!$('environment').value||r.environment===$('environment').value).slice(-10).reverse();
+  renderServerErrors(errors);
  }
  async function request(path){const response=await fetch(new URL(path,document.baseURI),{cache:'no-store',credentials:'same-origin'});if(!response.ok)throw Error(response.status===401?'Требуется вход администратора. Обновите страницу.':response.status===429?'Слишком много попыток входа. Повторите позже.':'Панель временно недоступна. Последние данные сохранены на экране.');const value=await response.json();if(!value.success)throw Error('Не удалось получить диагностику');return value.data;}
  async function refresh(){if(busy)return;busy=true;$('refresh').disabled=true;try{data=await request('./api/devices');$('banner').hidden=true;$('refreshTime').textContent='Обновлено '+date(data.now);render();}catch(error){$('banner').textContent=error.message;$('banner').hidden=false;}finally{busy=false;$('refresh').disabled=false;}}

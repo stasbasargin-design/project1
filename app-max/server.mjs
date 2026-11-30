@@ -17,7 +17,7 @@ import {scanMediaJson} from './media-metadata.mjs';
 import {oneCEnvironments,environmentRoute,mediaEnvironment,upstreamHeaders} from './one-c-environments.mjs';
 import {PushInstallations} from './push-installations.mjs';
 import {AndroidUpdateNotices,captureAndroidSubscription,androidSubscriptionActivation} from './android-update-notices.mjs';
-import {createDiagnostics} from './diagnostics-server.mjs';
+import {createDiagnostics, oneCResponseOutcome} from './diagnostics-server.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const distRoot = resolve(root, 'dist');
@@ -173,7 +173,7 @@ function allowCapacitorApiOrigin(req, res) {
   res.setHeader('Access-Control-Allow-Origin', origin);
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, Range, X-ITUS-Request-Id, X-ITUS-Token, X-ITUS-Device, X-ITUS-Retry');
-  res.setHeader('Access-Control-Expose-Headers','Content-Length, Content-Range, Accept-Ranges, X-ITUS-Diagnostics-Token');
+  res.setHeader('Access-Control-Expose-Headers','Content-Length, Content-Range, Accept-Ranges, X-ITUS-Diagnostics-Token, X-Imax-Route');
   res.setHeader('Vary', 'Origin');
 }
 
@@ -481,7 +481,7 @@ async function proxy1C(req, res, pathname) {
     let responseBytes=0;
     if(metadataOnly&&upstream.status===200){
       const result=await scanMediaJson(upstream.body,{signal:controller.signal});responseBytes=result.upstreamBytes;
-      diagnosticOutcome={applicationSuccess:result.metadata?.success,code:result.metadata?.error?.code};
+      if (diagnostics.enabled) diagnosticOutcome = oneCResponseOutcome(result.metadata, upstream.status);
       res.setHeader('X-Content-Type-Options','nosniff');json(res,200,result.metadata);
     }else{
     res.writeHead(upstream.status, {
@@ -489,7 +489,7 @@ async function proxy1C(req, res, pathname) {
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff'
     });
-    const audit=diagnostics.enabled?diagnostics.observer():null;
+    const audit=diagnostics.enabled?diagnostics.observer(upstream.status):null;
     const streams=[responseBody?.getReader?Readable.fromWeb(responseBody):responseBody,new Transform({transform(chunk,_encoding,callback){responseBytes+=chunk.length;callback(null,chunk);}})];
     if(audit)streams.push(audit.stream);streams.push(res);await pipeline(...streams);
     diagnosticOutcome=audit?.result()||{};

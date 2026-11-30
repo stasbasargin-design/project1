@@ -11,6 +11,30 @@ const equal=(a,b)=>{const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.
 const failure=(code,status)=>Object.assign(Error(code),{code,status});
 const numeric=(value,max)=>Math.max(0,Math.min(max,Math.round(Number(value)||0)));
 const safeCode=value=>/^[A-Z][A-Z0-9_/-]{0,63}$/.test(String(value||''))?String(value):'APPLICATION_ERROR';
+function diagnosticReason(value) {
+ if (typeof value !== 'string') return '';
+ // The 1C field is a short explanation. Never copy a serialized body or a stack trace.
+ const text = value.slice(0, 4096).split(/\r?\n\s*(?:at\s|stack trace:|стек вызовов:)/i, 1)[0];
+ if (/^\s*(?:\[\s*[{"]|\{\s*")/.test(text)) return '';
+ const cleaned = text
+  .replace(/\b(?:authorization|(?:set-)?cookie)\s*:\s*[^\r\n]*/gi, '[скрыто]')
+  .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ')
+  .replace(/(?:https?|ftp|s3):\/\/[^\s"'<>]+/gi, '[ссылка скрыта]')
+  .replace(/\bdata:[\w.+/-]+;base64,[\w+/=]+/gi, '[содержимое скрыто]')
+  .replace(/\b(?:Bearer|Basic)\s+[^\s,;]+/gi, '[скрыто]')
+  .replace(/(?:authorization|cookie|password|passwd|пароль|[\w-]*token|api[_-]?key|secret)\s*["']?\s*[:=]\s*(?:"[^"]*"?|'[^']*'?|[^\s,;]+)/gi, '[скрыто]')
+  .replace(/\s+/g, ' ').trim();
+ return Array.from(cleaned).slice(0, 512).join('');
+}
+export function oneCResponseOutcome(reply, status) {
+ const applicationSuccess = reply?.success;
+ const outcome = {applicationSuccess, code: safeCode(reply?.error?.code)};
+ if (status >= 400 || applicationSuccess === false) {
+  const reason = diagnosticReason(reply?.messege) || diagnosticReason(reply?.error?.messege);
+  if (reason) outcome.oneCReason = reason;
+ }
+ return outcome;
+}
 export function diagnosticRoute(value){
  const route=String(value||'').split('?')[0];
  return /^\/(?:auth|orders|notifications|internal-chat|clients|defects|acceptance|worktime|workshop|quality|checklists|posts|executors|service)(?:\/[a-z][a-z0-9-]{0,30}){1,3}$/.test(route)?route:'/other';
@@ -24,7 +48,7 @@ async function verifyPassword(password,encoded){
 const codeOf=error=>safeCode(error?.code||error?.cause?.code||'PROXY_ERROR');
 function networkFields(value={}){
  const type=x=>['wifi','cellular','ethernet','none','unknown'].includes(x)?x:'unknown';
- return {network:type(value.network),networkFrom:value.networkFrom?type(value.networkFrom):'',networkValidated:typeof value.networkValidated==='boolean'?value.networkValidated:null,networkMetered:typeof value.networkMetered==='boolean'?value.networkMetered:null,networkVpn:value.networkVpn===true,transport:['native','webview'].includes(value.transport)?value.transport:''};
+ return {serverRoute:['office','public','offline'].includes(value.serverRoute)?value.serverRoute:'',network:type(value.network),networkFrom:value.networkFrom?type(value.networkFrom):'',networkValidated:typeof value.networkValidated==='boolean'?value.networkValidated:null,networkMetered:typeof value.networkMetered==='boolean'?value.networkMetered:null,networkVpn:value.networkVpn===true,transport:['native','webview'].includes(value.transport)?value.transport:''};
 }
 function boundedTime(value,now){const time=Date.parse(value);return new Date(Number.isFinite(time)&&time>=now-7*DAY&&time<=now+60000?time:now).toISOString();}
 function requestSummary(value,now){if(!value||typeof value!=='object')return null;return {route:diagnosticRoute(value.route),status:numeric(value.status,599),ok:value.ok===true,code:value.ok===true?'':safeCode(value.code),durationMs:numeric(value.durationMs,1200000),at:boundedTime(value.at,now),...networkFields(value)};}
@@ -56,6 +80,7 @@ export function createDiagnostics({env=process.env,clock=Date.now}={}){
  const configured=Boolean(env.DIAGNOSTICS_STATE_DIR&&env.DIAGNOSTICS_ADMIN_USER&&env.DIAGNOSTICS_ADMIN_PASSWORD_HASH&&String(env.DIAGNOSTICS_INGEST_SECRET||'').length>=32);
  const devices=new Map(),locks=new Map(),attempts=new Map(),rates=new Map(),serverMinutes=new Map(),serverErrors=[];
  let ready=false,activeIngest=0,activeLogin=0,saveTimer=null,lastPrune=0,closed=false;
+ let serverWrite = Promise.resolve();
  const directory=env.DIAGNOSTICS_STATE_DIR,secret=env.DIAGNOSTICS_INGEST_SECRET;
  async function atomic(file,value){const temp=file+'.'+randomBytes(6).toString('hex')+'.tmp';await writeFile(temp,JSON.stringify(value),{mode:0o600});try{await rename(temp,file);}finally{await unlink(temp).catch(()=>{});}}
  const initialization=configured?(async()=>{
@@ -91,15 +116,43 @@ export function createDiagnostics({env=process.env,clock=Date.now}={}){
   let token=null;try{token=mint(JSON.parse(body.toString('utf8')),JSON.parse(Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/,'')),environment);}catch{}
   return {body:Readable.from(chunks),token};
  }
- function observer(){let chunks=[],size=0;return {stream:new Transform({transform(chunk,_encoding,callback){size+=chunk.length;if(size<=16384)chunks.push(Buffer.from(chunk));else chunks=[];callback(null,chunk);}}),result(){if(!chunks.length)return {};try{const data=JSON.parse(Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/,''));return {applicationSuccess:data.success,code:safeCode(data.error?.code)};}catch{return {code:'BAD_JSON'};}}};}
+ function observer(status) {
+  let chunks = [], size = 0;
+  return {
+   stream: new Transform({transform(chunk, _encoding, callback) {
+    size += chunk.length;
+    if (size <= 16384) chunks.push(Buffer.from(chunk));
+    else chunks = [];
+    callback(null, chunk);
+   }}),
+   result() {
+    if (!chunks.length) return {};
+    try {
+     const reply = JSON.parse(Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, ''));
+     return oneCResponseOutcome(reply, status);
+    } catch { return {code:'BAD_JSON'}; }
+   }
+  };
+ }
+ function saveServerState() {
+  // A slower previous write must never replace a newer journal on disk.
+  serverWrite = serverWrite.catch(() => {}).then(() =>
+   atomic(join(directory, 'server.json'), {minutes:[...serverMinutes.values()], errors:serverErrors}));
+  return serverWrite;
+ }
  function observe(environment,route,status,ms,outcome={}){
   if(!ready||closed)return;
   const now=clock(),minute=Math.floor(now/60000)*60000,key=environment+'|'+minute;
   const row=serverMinutes.get(key)||{key,minute,environment,count:0,failed:0,applicationErrors:0,totalMs:0,maxMs:0};
   row.count++;row.failed+=status>=500;row.applicationErrors+=outcome.applicationSuccess===false;row.totalMs+=numeric(ms,1200000);row.maxMs=Math.max(row.maxMs,numeric(ms,1200000));serverMinutes.set(key,row);
   for(const [k,value] of serverMinutes)if(value.minute<now-3600000)serverMinutes.delete(k);
-  if(status>=400||outcome.applicationSuccess===false){serverErrors.push({at:new Date(now).toISOString(),environment,route:diagnosticRoute(route),status:numeric(status,599),code:safeCode(outcome.code),durationMs:numeric(ms,1200000)});if(serverErrors.length>100)serverErrors.shift();}
-  if(!saveTimer){saveTimer=setTimeout(()=>{saveTimer=null;void atomic(join(directory,'server.json'),{minutes:[...serverMinutes.values()],errors:serverErrors}).catch(()=>{});},5000);saveTimer.unref?.();}
+  if(status>=400||outcome.applicationSuccess===false){
+   const error = {at:new Date(now).toISOString(),environment,route:diagnosticRoute(route),status:numeric(status,599),code:safeCode(outcome.code),durationMs:numeric(ms,1200000)};
+   if (outcome.oneCReason) error.oneCReason = outcome.oneCReason;
+   serverErrors.push(error);
+   if(serverErrors.length>100)serverErrors.shift();
+  }
+  if(!saveTimer){saveTimer=setTimeout(()=>{saveTimer=null;void saveServerState().catch(()=>{});},5000);saveTimer.unref?.();}
  }
  async function locked(key,fn){const previous=locks.get(key)||Promise.resolve();const job=previous.catch(()=>{}).then(fn);locks.set(key,job);try{return await job;}finally{if(locks.get(key)===job)locks.delete(key);}}
  async function ingest(identity,input){
@@ -153,5 +206,11 @@ export function createDiagnostics({env=process.env,clock=Date.now}={}){
    throw failure('NOT_FOUND',404);
   }catch(error){json(res,error.status||503,{success:false,error:{code:error.status?error.code:'DIAGNOSTICS_UNAVAILABLE'}});return true;}
  }
- return {initialization,get enabled(){return ready;},mint,authResponse,observer,observe,ingest,owner,handle,codeOf,async close(){closed=true;if(saveTimer)clearTimeout(saveTimer);await Promise.allSettled([...locks.values()]);}};
+ async function close() {
+  closed = true;
+  clearTimeout(saveTimer);
+  await Promise.allSettled([...locks.values()]);
+  if (ready && (serverMinutes.size || serverErrors.length)) await saveServerState();
+ }
+ return {initialization,get enabled(){return ready;},mint,authResponse,observer,observe,ingest,owner,handle,codeOf,close};
 }

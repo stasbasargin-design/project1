@@ -48,7 +48,7 @@ public final class NativeReadTransport {
             || (uri.getPort() != -1 && uri.getPort() != 443)) throw new IOException("NATIVE_URL_REJECTED");
         String host = uri.getHost(), path = uri.getRawPath(), prefix;
         if ("ea-itus.ru".equals(host)) prefix = "/p/max-service/";
-        else if ("max-test.ea-itus.ru".equals(host)) prefix = "/";
+        else if ("i-max.eazia.ru".equals(host) || "max-test.ea-itus.ru".equals(host)) prefix = "/";
         else throw new IOException("NATIVE_URL_REJECTED");
         if (!path.startsWith(prefix)) throw new IOException("NATIVE_URL_REJECTED");
         String suffix = path.substring(prefix.length());
@@ -80,7 +80,7 @@ public final class NativeReadTransport {
                 try (java.io.OutputStream stream = connection.getOutputStream()) { job.check(); stream.write(bytes); }
             }
             job.check(); Result result = new Result(); result.status = connection.getResponseCode();
-            for (String name : Arrays.asList("Content-Type", "Cache-Control", "X-ITUS-Diagnostics-Token")) {
+            for (String name : Arrays.asList("Content-Type", "Cache-Control", "X-ITUS-Diagnostics-Token", "X-Imax-Route")) {
                 String value = connection.getHeaderField(name); if (value != null) result.headers.put(name,value);
             }
             InputStream input = result.status >= 400 ? connection.getErrorStream() : connection.getInputStream();

@@ -43,7 +43,9 @@
     async function pair(code){const data=await request('/pair',{body:{userId:String(userId()),code},anonymous:true});storage.setItem(key(),JSON.stringify(data));return data;}
     async function revoke(){const ownerKey=key();try{if(connected())await request('/device/revoke',{body:{},refresh:false,timeoutMs:3000});}finally{storage.removeItem(ownerKey);}}
     const pause=(ms,signal)=>new Promise((resolve,reject)=>{if(signal?.aborted)return reject(signal.reason);const aborted=()=>{clearTimeout(timer);reject(signal.reason||new DOMException('Aborted','AbortError'));};const timer=setTimeout(()=>{signal?.removeEventListener('abort',aborted);resolve();},ms);signal?.addEventListener('abort',aborted,{once:true});});
-    function upload(url,blob,onProgress,signal,relay=false){return new Promise((resolve,reject)=>{
+    function upload(url,blob,onProgress,signal,relay=false){
+      if(relay && root.ITUS_SERVER_ROUTE) url=root.ITUS_SERVER_ROUTE.resolve(url);
+      return new Promise((resolve,reject)=>{
       const xhr=new XMLHttpRequest();xhr.open(relay?'POST':'PUT',url);xhr.timeout=120000;
       if(relay){const device=headers();xhr.setRequestHeader('X-ITUS-Device',device['X-ITUS-Device']);xhr.setRequestHeader('Content-Type','application/octet-stream');}
       const abort=()=>xhr.abort();signal?.addEventListener('abort',abort,{once:true});

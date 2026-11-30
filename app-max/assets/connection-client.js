@@ -36,7 +36,7 @@
   function update(value={}){
    const previous=network;network={type:['wifi','cellular','ethernet','none','unknown'].includes(value.type)?value.type:'unknown',connected:value.connected,validated:value.validated,metered:value.metered,vpn:value.vpn===true,generation:value.generation};
    const changed=previous.type!==network.type||previous.connected!==network.connected||previous.validated!==network.validated||previous.generation!==network.generation;
-   if(changed)onNetwork({...network,previousType:previous.type});
+   if(changed){root.ITUS_SERVER_ROUTE?.invalidate();onNetwork({...network,previousType:previous.type});}
    if(value.reason==='resume'||changed){attempt=0;blockedUntil=0;schedule();}
   }
   function activate(){
@@ -48,6 +48,8 @@
    if(!READS.has(method)&&!['/api/environments/config','/api/diagnostics/events'].includes(method))throw Object.assign(Error('Транспорт чтения не поддерживает эту операцию'),{code:'NATIVE_ROUTE_REJECTED',status:400});
    activate();const key=scope();if(!key)throw Object.assign(Error('Пользователь изменился'),{code:'SESSION_CHANGED'});
    if(options.signal?.aborted)throw new DOMException('Aborted','AbortError');
+   const router=root.ITUS_SERVER_ROUTE, routeGeneration=router?.generation();
+   if(router)url=router.resolve(url);
    const id=root.crypto.randomUUID(),record={scope:key};active.set(id,record);
    const abort=()=>{void plugin.cancel?.({id,reason:'REQUEST_ABORTED'}).catch(()=>{});};options.signal?.addEventListener('abort',abort,{once:true});
    let abortReject;const aborted=new Promise((_,reject)=>{abortReject=()=>reject(new DOMException('Aborted','AbortError'));options.signal?.addEventListener('abort',abortReject,{once:true});});
@@ -57,6 +59,7 @@
     if(!alive(key))throw Object.assign(Error('Пользователь изменился'),{code:'SESSION_CHANGED'});
     if(result.id!==id)throw Object.assign(Error('Получен ответ от прежнего запроса'),{code:'NETWORK_STALE_RESPONSE'});
     if(result.network)network={...network,...result.network};
+    router?.observe(new Headers(result.headers),routeGeneration);
     return new Response(result.body||null,{status:result.status,headers:result.headers});
    }catch(error){
     if(error.data?.network)network={...network,...error.data.network};
