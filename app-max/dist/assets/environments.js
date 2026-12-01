@@ -62,11 +62,15 @@
     if(current&&current.userId===root.localStorage.getItem(authKey))await installation(media,'pause',{activationId:current.activationId});
     activation=null;root.localStorage.removeItem(activationKey);
   }
-  async function load(){
+  async function loadConfiguration(){
     const options={cache:'no-store',signal:AbortSignal.timeout(12000)};
     const response=await (root.ITUS_CONNECTION_CLIENT?.native?root.ITUS_CONNECTION_CLIENT.metadata(prefix+'/api/environments/config',options):root.fetch(prefix+'/api/environments/config',options));
     const result=await response.json();if(!response.ok||!result.success)throw Error('Не удалось проверить подключение к 1С');
     configuration=result.data;
+    return configuration;
+  }
+  async function load(){
+    await loadConfiguration();
     if(!configuration[chosen])throw Error('Выбранная база 1С пока не подключена на сервере');
     if(!configuration.isolatedPush)throw Error('Сервер ещё не подготовлен к разделению уведомлений');
     return configuration;
@@ -83,5 +87,5 @@
     if(event.key===selectionKey&&root.localStorage.getItem(selectionKey)!==chosen)root.location.reload();
     if(event.key===activationKey){try{const value=JSON.parse(event.newValue||'null');activation=value?.environment===chosen?value:null;}catch{activation=null;}}
   });
-  root.ITUS_ENVIRONMENTS={id:chosen,label:chosen==='test'?'ТЕСТОВАЯ 1С':'БОЕВАЯ 1С',authKey,initialUserId:()=>root.localStorage.getItem(authKey)||initialLegacyUser,cacheOwner:id=>!id?'':chosen==='test'?String(id):'production:'+id,activationId:()=>activation?.activationId||'',load,configuration:()=>configuration,begin,bind,pause,select,accepts,instance};
+  root.ITUS_ENVIRONMENTS={id:chosen,label:chosen==='test'?'ТЕСТОВАЯ 1С':'БОЕВАЯ 1С',authKey,initialUserId:()=>root.localStorage.getItem(authKey)||initialLegacyUser,cacheOwner:id=>!id?'':chosen==='test'?String(id):'production:'+id,activationId:()=>activation?.activationId||'',load,loadConfiguration,configuration:()=>configuration,begin,bind,pause,select,accepts,instance};
 })(window);

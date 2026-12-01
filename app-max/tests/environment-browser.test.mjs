@@ -7,13 +7,14 @@ import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url)),calls=[],held=[];
 const nativeBridge=process.argv.includes('--native-bridge');
+const configuration={test:true,production:true,isolatedPush:true};
 const server=createServer(async(req,res)=>{
   const path=new URL(req.url,'http://local.test').pathname;
   if(path.includes('/api/')){
     const environment=path.startsWith('/contours/production/')?'production':'test';
     let raw='';for await(const c of req)raw+=c;let body={};try{body=JSON.parse(raw||'{}');}catch{}
     calls.push({environment,path,body});res.setHeader('Content-Type','application/json');let data={};
-    if(path.endsWith('/environments/config'))data={test:true,production:true,isolatedPush:true};
+    if(path.endsWith('/environments/config'))data=configuration;
     else if(path.endsWith('/push/web/config'))data={enabled:false,publicKey:''};
     else if(path.endsWith('/auth/max'))data={user:{name:'Synthetic '+environment,employeeRef:'employee-'+environment,roleName:'admin'},availableTabs:['orders','mp','executor','tech','clients','chat']};
     else if(path.endsWith('/orders/list'))data={orders:[{orderRef:'same-order',orderNumber:environment+'-order'}]};
@@ -47,13 +48,13 @@ try{
   const click=selector=>evaluate('document.querySelector('+JSON.stringify(selector)+').click()');
   const settle=()=>evaluate('new Promise(resolve=>setTimeout(resolve,100))');
   const queues=()=>evaluate("new Promise((resolve,reject)=>{const request=indexedDB.open('itus-operation-queue');request.onsuccess=()=>{const db=request.result,tx=db.transaction('operations','readonly'),read=tx.objectStore('operations').getAll();read.onsuccess=()=>{resolve(read.result.map(x=>({id:x.id,scope:x.scope,requestId:x.requestId,clientMessageId:x.body.clientMessageId})));db.close()};read.onerror=()=>reject(read.error)}})");
-  async function switchTo(id,label){
+  async function switchTo(id,label,readySelector='#orderSearch'){
     await click('#userPanel');await wait('#environmentChoice');
     await evaluate('document.getElementById("environmentChoice").value='+JSON.stringify(id)+';document.querySelector('+JSON.stringify('[data-action="switch-environment"]')+').click()');
     for(let n=0;n<160;n++){
       try{
         await settle();
-        if(await evaluate('document.getElementById("environmentBadge")?.textContent==='+JSON.stringify(label)+'&&Boolean(document.getElementById("orderSearch"))'))return;
+        if(await evaluate('document.getElementById("environmentBadge")?.textContent==='+JSON.stringify(label)+'&&Boolean(document.querySelector('+JSON.stringify(readySelector)+'))'))return;
       }catch(error){if(!/navigated|context.*destroyed|Cannot find context/.test(error.message))throw error;}
       await new Promise(resolve=>setTimeout(resolve,30));
     }
@@ -84,7 +85,16 @@ try{
   assert.deepEqual(await queues(),saved,'switch preserves original file and IDs');
   const productionHistory=await openChat();assert.ok(productionHistory.includes('production message'));assert.ok(!productionHistory.includes('test message'));
   assert.equal(calls.filter(c=>c.environment==='production'&&c.path.endsWith('/files/send')).length,0);
-  await switchTo('test','ТЕСТОВАЯ 1С');assert.ok((await openChat()).includes('test message'));
+  configuration.production=false;
+  configuration.isolatedPush=false;
+  const beforeSwitch=calls.length;
+  await switchTo('test','ТЕСТОВАЯ 1С','[data-action="retry-init"]');
+  assert.ok((await evaluate('document.getElementById("app").textContent')).includes('Сервер ещё не подготовлен к разделению уведомлений'));
+  assert.equal(calls.slice(beforeSwitch).filter(c=>c.path.endsWith('/auth/max')).length,0);
+  assert.deepEqual(await queues(),saved);
+  configuration.isolatedPush=true;
+  await click('[data-action="retry-init"]');await wait('#orderSearch');
+  assert.ok((await openChat()).includes('test message'));
   if(nativeBridge)assert.equal(await evaluate("JSON.stringify(__NATIVE_PUSH_CONTEXTS__.at(-1))"),JSON.stringify({environment:'production',enabled:false,activationId:''}));
   assert.deepEqual(await queues(),saved);assert.equal(calls.filter(c=>c.environment==='production'&&c.path.endsWith('/files/send')).length,0);
   console.log((nativeBridge?'Android injected bridge':'Environment browser')+': test → production → test, same-ID chats separated and pending file retained with original IDs passed');

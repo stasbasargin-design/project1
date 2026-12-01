@@ -25,7 +25,7 @@
     maxDocumentBytes: Number(window.ITUS_CONFIG?.MAX_DOCUMENT_UPLOAD_BYTES ?? 0),
     enforceTabs: window.ITUS_CONFIG?.ENFORCE_SERVER_TABS === true,
     pingFallback: window.ITUS_CONFIG?.PING_FALLBACK_TO_AUTH !== false,
-    version: 'i-max-3.0.0'
+    version: 'i-max-3.0.1'
   };
   let buildCommit = '';
   async function loadBuildInfo() {
@@ -2442,8 +2442,8 @@
   async function switchEnvironment(){
     const next=$('environmentChoice').value;
     if(!ENVIRONMENTS||next===ENVIRONMENTS.id)return closeSheet();
-    await ENVIRONMENTS.load();
-    if(!ENVIRONMENTS.configuration()?.[next])throw new Error('Выбранная база пока не подключена на сервере');
+    const available=await ENVIRONMENTS.loadConfiguration();
+    if(!available?.[next])throw new Error('Выбранная база пока не подключена на сервере');
     const id=state.userId;
     clearInterval(state.pollTimer);
     await ENVIRONMENTS.pause(mediaClient());
