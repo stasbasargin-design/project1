@@ -34,6 +34,8 @@ try{
  for(const [id,status] of [['999',403],['888',403],['777',403],['666',403],['',401]]){const result=await post({userId:id});assert.equal(result.status,status);assert.equal(result.data.data?.token,undefined);}
  const before=calls.length;assert.equal((await post({userId:'111',maxUserId:'222'})).status,403);assert.equal(calls.length,before,'identity mismatch must be rejected before 1C');
  const client=makeClient();await Promise.all([client.connect(),client.connect(),client.connect()]);assert.equal(connections,1);assert.equal(client.connected(),true);
+ await assert.rejects(client.wait({state:'confirmed',response:{},id:'old-job'}),e=>e.code==='ONE_C_RESULT_UNCERTAIN');
+ await assert.rejects(client.wait({state:'uncertain',error:{code:'UPSTREAM_ERROR'},id:'unknown-job'}),e=>e.code==='MEDIA_RECONCILIATION_REQUIRED');
  const first=JSON.parse([...records.values()][0]);assert.equal((await store.authenticate(first.token)).userId,'111');await client.connect();assert.equal(connections,1,'valid credential reused');
  await store.remove('devices',(await store.authenticate(first.token)).device);const status=await client.request('/device');assert.equal(status.userId,'111');assert.equal(connections,2,'revoked credential transparently replaced');
  const fresh=JSON.parse([...records.values()][0]);await store.put('devices',(await store.authenticate(fresh.token)).device,{userId:'111',expires:Date.now()-1});await client.request('/device');assert.equal(connections,3,'expired server session refreshed');

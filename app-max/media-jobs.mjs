@@ -1,5 +1,6 @@
 import {Readable} from 'node:stream';
 import {digest,mediaError,assertMediaIdentity} from './media-store.mjs';
+import {confirmedJobWrite,confirmedWrite,journalMatchesReceipt,readWriteResponse} from './write-ledger.mjs';
 
 export const DIRECT_FILE_BYTES=10*1024*1024;
 export const FILE_ROUTES=new Set(['/defects/entries/add','/clients/files/send','/internal-chat/files/send']);
@@ -10,6 +11,8 @@ const now=()=>new Date().toISOString();
 const terminal=new Set(['confirmed','invalid','failed','uncertain']);
 const responseLimit=512*1024;
 const safeCode=value=>String(value||'ONE_C_ERROR').replace(/[^\w/.-]/g,'').slice(0,100);
+// Older workers manufactured exactly {success:true} for a blank reply.
+const explicitReceipt=row=>row?.response?.success===true&&(row.explicitAck===true||Object.keys(row.response).length>1);
 
 // Base64 is generated in bounded chunks only on the worker. Neither the browser
 // nor Node constructs a second full-size representation of a buffered file.
@@ -88,8 +91,8 @@ export class MediaJobs {
     const head=await this.s3.head(job.key);if(Number(head.ContentLength)!==size)throw mediaError('Размер буфера не совпадает',409,'MEDIA_INCOMPLETE');
     job.state='ready';await this.save(job);this.wake();return this.view(job);
   });}
-  async receipt(userId,envelope,response,route=''){if(!envelope?.requestId)return;await this.store.put('receipts',this.id(userId,envelope.requestId),{scope:this.scope,userId,requestId:envelope.requestId,documentRef:envelope.documentRef||'',signature:route?digest(stable({route,envelope})):'',confirmedAt:now(),response});this.wake();}
-  async dependenciesReady(job){for(const requestId of job.dependencies){const receipt=await this.store.get('receipts',this.id(job.userId,requestId));if(!receipt||receipt.userId!==job.userId||receipt.scope!==job.scope||receipt.documentRef!==job.envelope.documentRef)return false;}return true;}
+  async receipt(userId,envelope,response,route=''){if(!envelope?.requestId||response?.success!==true)return;await this.store.put('receipts',this.id(userId,envelope.requestId),{scope:this.scope,userId,requestId:envelope.requestId,documentRef:envelope.documentRef||'',signature:route?digest(stable({route,envelope})):'',confirmedAt:now(),explicitAck:true,response});this.wake();}
+  async dependenciesReady(job){for(const requestId of job.dependencies){const receipt=await this.store.get('receipts',this.id(job.userId,requestId));if(!explicitReceipt(receipt)||receipt.userId!==job.userId||receipt.scope!==job.scope||receipt.documentRef!==job.envelope.documentRef)return false;}return true;}
   async retry(userId,id){return this.store.locked(id,async()=>{
     const job=await this.owned(userId,id);
     if(job.state==='uncertain')throw mediaError('Требуется сверка в 1С по requestId',409,'MEDIA_RECONCILIATION_REQUIRED');
@@ -99,7 +102,43 @@ export class MediaJobs {
     }
     return this.view(job);
   });}
-  async recover(){for(const job of await this.store.list('jobs'))if(job.scope===this.scope&&job.state==='importing'){const receipt=await this.store.get('receipts',job.id);if(receipt?.signature===job.signature){job.state='confirmed';job.response=receipt.response;job.confirmedAt=receipt.confirmedAt;}else job.state=job.attempts>=5?'uncertain':'ready';await this.save(job);}this.wake();}
+  async recoverReceipts(){
+    const pending=new Map();
+    for await(const row of this.store.records('receipts')){
+      if(row.scope===this.scope&&row.explicitAck===undefined&&row.response?.success===true&&!explicitReceipt(row)){
+        const id=this.id(row.userId,row.requestId),job=await this.store.get('jobs',id);
+        if(job?.scope===row.scope&&job.userId===row.userId&&job.signature===row.signature){
+          await this.store.put('receipts',id,{...row,explicitAck:await confirmedJobWrite(this.store,job)});
+        }else pending.set(id,{row,matches:0,confirmed:false});
+      }
+    }
+    if(!pending.size)return;
+    for await(const record of this.store.records('writes')){
+      const match=pending.get(this.id(record.userId,record.requestId));
+      if(match&&journalMatchesReceipt(this.scope,record,match.row)){
+        match.matches++;match.confirmed=confirmedWrite(record,true);
+      }
+    }
+    for(const [id,{row,matches,confirmed}] of pending){
+      await this.store.put('receipts',id,{...row,explicitAck:matches===1&&confirmed});
+    }
+  }
+  async recover(){
+    await this.recoverReceipts();
+    for(const job of await this.store.list('jobs')){
+      if(job.scope!==this.scope)continue;
+      const oldConfirmation=job.state==='confirmed'&&!explicitReceipt(job);
+      if(job.state!=='importing'&&!oldConfirmation)continue;
+      const receipt=await this.store.get('receipts',job.id);
+      if(receipt?.signature===job.signature&&explicitReceipt(receipt)){
+        job.state='confirmed';job.explicitAck=true;job.response=receipt.response;job.confirmedAt=receipt.confirmedAt;
+      }else if(oldConfirmation||receipt?.signature===job.signature||job.attempts>=5){
+        job.state='uncertain';job.error={status:409,code:'ONE_C_RESULT_UNCERTAIN',requestId:job.envelope.requestId};
+      }else job.state='ready';
+      await this.save(job);
+    }
+    this.wake();
+  }
   wake(){if(this.active||this.stopped)return;this.active=true;void this.drain().catch(error=>this.log({event:'worker-error',code:safeCode(error.code||error.name)})).finally(()=>{this.active=false;});}
   async drain(){
     while(!this.stopped){
@@ -109,19 +148,21 @@ export class MediaJobs {
       await this.store.locked(selected.id,async()=>{
         const job=await this.store.get('jobs',selected.id);if(job.state!=='ready')return;
         job.state='importing';job.attempts++;await this.save(job);
-        let stream;
+        let stream,dispatched=false;
         try{
           await this.authorize(job.userId,job.route,job.envelope);
           let body=JSON.stringify(job.envelope),byteLength=Buffer.byteLength(body);
           if(job.kind==='file'){const head=await this.s3.head(job.key);if(Number(head.ContentLength)!==fileOf(job.envelope).sizeBytes)throw mediaError('Размер файла изменился',409,'MEDIA_SIZE_CHANGED');stream=await this.s3.read(job.key);({body,byteLength}=base64Envelope(job.envelope,stream));}
+          dispatched=true;
           const response=await this.send(job.route,{body,byteLength,requestId:job.envelope.requestId,envelope:job.envelope,manual:job.manual===true});
-          const chunks=[];let length=0;
-          for await(const chunk of response.body){length+=chunk.length;if(length>responseLimit)throw mediaError('Ответ 1С слишком велик',502,'ONE_C_RESPONSE_LIMIT');chunks.push(Buffer.from(chunk));}
-          let data;try{const raw=Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/,'').trim();data=raw?JSON.parse(raw):{success:true};}catch{throw mediaError('1С не подтвердила запись JSON-ответом',409,'ONE_C_BAD_JSON');}
-          if(response.status!==200||data.success===false)throw mediaError('1С не подтвердила запись',response.status===200?422:response.status,safeCode(data.error?.code));
-          job.state='confirmed';job.response=data;job.error=null;job.confirmedAt=now();
+          const {data}=await readWriteResponse(response,responseLimit);
+          if(response.status!==200||data?.success!==true)throw mediaError('1С не подтвердила запись',response.status===200?422:response.status,safeCode(data?.error?.code));
+          job.state='confirmed';job.explicitAck=true;job.response=data;job.error=null;job.confirmedAt=now();
           await this.receipt(job.userId,job.envelope,data,job.route);
         }catch(error){
+          if(dispatched&&(!error.status||error.status>=500)&&error.code!=='ONE_C_CONNECT_FAILED'){
+            error=mediaError('Ответ 1С не подтверждён',409,'ONE_C_RESULT_UNCERTAIN');
+          }
           const status=Number(error.status||0),retryable=!status||status>=500||status===429;
           job.state=status===422?'invalid':status===409?'uncertain':retryable&&job.attempts<5?'ready':'failed';
           job.nextAt=Date.now()+[0,2000,5000,15000,30000,60000][job.attempts];

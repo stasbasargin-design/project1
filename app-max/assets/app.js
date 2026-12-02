@@ -25,7 +25,7 @@
     maxDocumentBytes: Number(window.ITUS_CONFIG?.MAX_DOCUMENT_UPLOAD_BYTES ?? 0),
     enforceTabs: window.ITUS_CONFIG?.ENFORCE_SERVER_TABS === true,
     pingFallback: window.ITUS_CONFIG?.PING_FALLBACK_TO_AUTH !== false,
-    version: 'i-max-3.0.1'
+    version: 'i-max-3.0.2'
   };
   let buildCommit = '';
   async function loadBuildInfo() {
@@ -393,9 +393,13 @@
     return String(value || '').trim().replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 160);
   }
 
+  function needsWriteReconciliation(code) {
+    return ['ONE_C_RESULT_UNCERTAIN','LEGACY_RESULT_UNCERTAIN','MEDIA_RECONCILIATION_REQUIRED'].includes(code);
+  }
+
   function safeDiagnosticMessage(error, status) {
     if(error?.code==='DEVICE_REQUIRED')return 'Устройство не подключено. Откройте настройки крупных файлов и введите код администратора.';
-    if(['ONE_C_RESULT_UNCERTAIN','LEGACY_RESULT_UNCERTAIN'].includes(error?.code))return '1С могла уже записать пакет. Повтор остановлен до сверки результата в 1С.';
+    if(needsWriteReconciliation(error?.code))return '1С могла уже записать пакет. Повтор остановлен до сверки результата в 1С.';
     if(error?.code==='ONE_C_RESPONSE_TOO_LARGE')return '1С вернула содержимое файлов вместо лёгких данных. Передайте отчёт разработчику 1С.';
     if (status === 422) return '1С отклонила данные операции.';
     if (status) return `1С вернула HTTP ${status}.`;
@@ -447,6 +451,16 @@
     }finally{reader.releaseLock();}
   }
 
+  const confirmedWriteRoutes = new Set([
+    '/acceptance/complete', '/defects/complete', '/defects/entries/add',
+    '/clients/messages/send', '/clients/files/send', '/internal-chat/messages/send', '/internal-chat/files/send'
+  ]);
+  function unconfirmedWrite(status) {
+    return Object.assign(new Error('Результат записи не подтверждён. Требуется сверка в 1С по requestId.'), {
+      code:'ONE_C_RESULT_UNCERTAIN', status
+    });
+  }
+
   async function call1C(method, payload = {}, options = {}) {
     const session = options.session || sessionSnapshot();
     assertSession(session);
@@ -458,6 +472,9 @@
     const controller = new AbortController();
     sessionRequests.add(controller);
     let timer;
+    const needsConfirmation = confirmedWriteRoutes.has(method);
+    let awaitingWriteReply = false;
+    let responseStatus = 0;
     const headers = { 'Content-Type': 'application/json; charset=utf-8', 'X-ITUS-Request-Id': options.requestId || requestId() };
     if (CONFIG.token) headers['X-ITUS-Token'] = CONFIG.token;
     if(options.manual)headers['X-ITUS-Retry']='checked';
@@ -485,19 +502,25 @@
       if(video)headers['Content-Type']=video.contentType;
       const requestOptions={method:'POST',headers,body:video?.body||JSON.stringify(envelope),signal:controller.signal};
       const connection=window.ITUS_CONNECTION_CLIENT;
+      if(needsConfirmation && navigator.onLine === false)throw Object.assign(new Error('Нет подключения к интернету'),{code:'OFFLINE'});
+      awaitingWriteReply = needsConfirmation;
       const response = await (connection?.supports(method)&&!video?connection.request(method,base+method,requestOptions):fetch(base+method,requestOptions));
+      responseStatus = response.status;
+      awaitingWriteReply = needsConfirmation && (response.ok || response.status >= 500 || response.status === 408);
       const raw = (await readApiResponse(response,method,payload)).replace(/^\uFEFF/, '');
       assertSession(session);
       let data;
       try { data = raw ? JSON.parse(raw) : {}; }
       catch { throw Object.assign(new Error(response.status === 404 ? `Метод ${method} не найден на сервере 1С (404). Файл не отправлен.` : '1С вернула не JSON'), { code: 'BAD_JSON', status: response.status }); }
-      if (!response.ok || data.success === false) {
-        const err = data.error || {};
+      if (awaitingWriteReply && (typeof data?.success !== 'boolean' || (response.status !== 200 && data.success))) throw unconfirmedWrite(responseStatus);
+      awaitingWriteReply = false;
+      if (!response.ok || data?.success === false) {
+        const err = data?.error || {};
         if(response.status===401&&err?.code==='DEVICE_REQUIRED'&&media&&!options.mediaRenewed){
           await media.connect({force:true});assertSession(session);
           return call1C(method,payload,{...options,session,requestId:headers['X-ITUS-Request-Id'],timestamp:envelope.timestamp,mediaRenewed:true});
         }
-        const message = apiErrorMessage(err) || apiErrorMessage(data.message)
+        const message = apiErrorMessage(err) || apiErrorMessage(data?.message)
           || (response.status === 404 ? `Метод ${method} не найден в 1С (404)` : `HTTP ${response.status}`);
         const code = typeof err === 'object' && !Array.isArray(err) ? err.code : '';
         throw Object.assign(new Error(message), { code: code || 'ONE_C_ERROR', status: response.status, details: err?.details });
@@ -507,11 +530,13 @@
       return diagnosticSuccess(data,response.status);
     } catch (error) {
       if (!sessionCurrent(session)) throw sessionError();
+      if (awaitingWriteReply) error = unconfirmedWrite(responseStatus);
       if (error.name === 'AbortError') error = Object.assign(new Error('Истекло время ожидания ответа 1С'), { code: 'TIMEOUT' });
       error.diagnostic = errorDiagnostic(error, { route:method, requestId:headers['X-ITUS-Request-Id'] });
       window.ITUS_DIAGNOSTICS_CLIENT?.failure(diagnosticRequest,error);
       window.ITUS_CONNECTION_CLIENT?.failed(method,error);
-      if(error.status>0)connectionStatus('ok',`1С ответила · ошибка операции HTTP ${error.status}`);
+      if(needsWriteReconciliation(error.code))connectionStatus(error.status>0?'ok':'error','Результат записи в 1С требует сверки');
+      else if(error.status>0)connectionStatus('ok',`1С ответила · ошибка операции HTTP ${error.status}`);
       else connectionStatus('error', navigator.onLine === false ? 'Нет подключения к интернету' : 'Последний запрос к 1С не выполнен');
       if (!options.silent) toast(`1С: ${error.message}`, true);
       throw error;
@@ -792,7 +817,12 @@
   async function showOperationQueue() {
     await refreshQueuedOperations();
     const items = state.queuedOperations;
-    const rows = items.map(item => `<div class="entry"><strong>${item.kind==='complete' ? 'Завершение документа' : item.kind==='chat' ? 'Сообщение чата' : 'Запись или вложение'}</strong><div data-media-progress="${escAttr(item.requestId)}">${['failed','invalid'].includes(item.status) ? 'Требуется проверка' : 'Ожидает подтверждения 1С'}</div>${['failed','invalid'].includes(item.status) ? `<button data-action="open-operation-report" data-operation-id="${escAttr(item.id)}">Отчёт и повтор</button>` : ''}</div>`).join('');
+    const rows = items.map(item => {
+      const needsReport = ['failed','invalid'].includes(item.status);
+      const uncertain = needsWriteReconciliation(item.error);
+      const status = uncertain ? 'Требуется сверка в 1С' : needsReport ? 'Требуется проверка' : 'Ожидает подтверждения 1С';
+      return `<div class="entry"><strong>${item.kind==='complete' ? 'Завершение документа' : item.kind==='chat' ? 'Сообщение чата' : 'Запись или вложение'}</strong><div data-media-progress="${escAttr(item.requestId)}">${status}</div>${needsReport ? `<button data-action="open-operation-report" data-operation-id="${escAttr(item.id)}">${uncertain ? 'Отчёт для сверки' : 'Отчёт и повтор'}</button>` : ''}</div>`;
+    }).join('');
     showSheet('Неотправленные операции', `Сохранено на устройстве: ${items.length}`, rows || '<p>Все операции подтверждены.</p>');
     scheduleQueueResume();
   }
@@ -816,7 +846,7 @@
     }));
     if(!open){toast('Отправка не подтверждена. Пакет сохранён; отчёт доступен в очереди.',true);return;}
     const report = `<details><summary>Технический отчёт без данных вложения</summary><pre>${esc(state.failedOperationReport)}</pre></details><button data-action="copy-operation-report">Скопировать отчёт</button>`;
-    if(['ONE_C_RESULT_UNCERTAIN','LEGACY_RESULT_UNCERTAIN','MEDIA_RECONCILIATION_REQUIRED'].includes(error.code||operation.error)){
+    if(needsWriteReconciliation(error.code||operation.error)){
       showSheet('Нужна сверка с 1С','Пакет сохранён. Повтор может создать дубль, поэтому отправка остановлена до проверки результата.',report);return;
     }
     if (error.queueStatus === 'invalid') {
@@ -1718,12 +1748,20 @@
   async function runQueuedDocumentCompletion(documentKey, queuedCompletion = null, {manual=false} = {}) {
     const session=sessionSnapshot();
     const operations = await operationQueue.list(session.scope); assertSession(session,session.scope);
-    const operation = queuedCompletion || operations.find(item => item.kind === 'complete' && item.documentKey === documentKey);
+    const operation = queuedCompletion ? operations.find(item => item.id === queuedCompletion.id) :
+      operations.find(item => item.kind === 'complete' && item.documentKey === documentKey);
     if (!operation) return;
     assertSession(session,operation.scope);
     const acceptance = operation.method === '/acceptance/complete';
     const key = `${acceptance?'acceptance':'defects'}:${documentKey}`;
     if (activeCompletions.has(key)) return activeCompletions.get(key);
+    if (needsWriteReconciliation(operation.error)) {
+      state.completionKey = key;
+      state.completionStatus = {key, stage:'error'};
+      render();
+      showQueuedOperationError({operation,code:operation.error,status:409,diagnostic:operation.diagnostic},{open:true});
+      return false;
+    }
     const orderRef = String(operation.body?.orderRef || operation.body?.orderId || '');
     const order = state.orders.find(item=>String(item.orderRef || item.id)===orderRef);
     const process = order?.[acceptance?'_acceptance':'_defectSheet'];

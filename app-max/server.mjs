@@ -104,11 +104,11 @@ function createReleaseNotices(directory, migration=false) {
       for await (const chunk of createReadStream(join(directory,release.fileName))) hash.update(chunk);
       if (hash.digest('hex') !== release.sha256) throw Error('APK_HASH_MISMATCH');
     },
-    send: async ({token,data}) => (await firebaseMessaging()).send({token,data,android:{priority:'high',ttl:24*60*60*1000}})
+    send: async message => (await firebaseMessaging()).send(message)
   });
 }
 
-const releaseNotices=[createReleaseNotices(androidUpdatesDir),createReleaseNotices(mobileUpdatesDir,true)];
+const releaseNotices=[createReleaseNotices(androidUpdatesDir),createReleaseNotices(mobileUpdatesDir),createReleaseNotices(mobileUpdatesDir,true)];
 function announceAndroidUpdate(){for(const notices of releaseNotices)void notices.run().then(result=>{if(result.attempted)console.log(`[apk-update] attempted=${result.attempted} sent=${result.sent} uncertain=${result.failed}`);}).catch(()=>console.warn('[apk-update] release check failed'));}
 async function serveAndroidUpdate(req,res,pathname) {
   if (!pathname.startsWith('/updates/android/')) return false;

@@ -27,7 +27,14 @@ export class MediaStore {
     return value;
   }
   async remove(kind,key){try{await unlink(this.path(kind,key));}catch(error){if(error.code!=='ENOENT')throw error;}}
-  async list(kind){const names=await readdir(join(this.directory,kind));const values=[];for(const name of names){if(!/^[a-f0-9]{64}\.json$/.test(name))continue;const value=await this.get(kind,name.slice(0,-5));if(value)values.push(value);}return values;}
+  async *records(kind){
+    for(const name of await readdir(join(this.directory,kind))){
+      if(!/^[a-f0-9]{64}\.json$/.test(name))continue;
+      const value=await this.get(kind,name.slice(0,-5));
+      if(value)yield value;
+    }
+  }
+  async list(kind){const values=[];for await(const record of this.records(kind))values.push(record);return values;}
   async locked(key,fn){const previous=this.locks.get(key)||Promise.resolve();const task=previous.catch(()=>{}).then(fn);this.locks.set(key,task);try{return await task;}finally{if(this.locks.get(key)===task)this.locks.delete(key);}}
   async issueCode(userId){
     if(!/^\d{1,30}$/.test(userId))throw mediaError('Нужен числовой MAX ID');

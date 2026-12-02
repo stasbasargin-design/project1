@@ -138,7 +138,10 @@ export function createMediaService({env=process.env,upstreamHeaders,json,log=()=
       if(!enabled||!WRITE_ROUTES.has(route)||!/^\d{1,30}$/.test(String(envelope?.userId||'')))return send();
       if(!ready)throw mediaError('Журнал отправки пока недоступен',503,'WRITE_LEDGER_NOT_READY');
       const response=await ledger.run(String(envelope.userId),route,envelope,send,options);
-      if(response.status===200){const raw=await response.clone().text();const data=raw.trim()?JSON.parse(raw):{success:true};if(data.success!==false)await jobs.receipt(String(envelope.userId),envelope,data,route);}
+      if(response.status===200){
+        const data=await response.clone().json();
+        if(data?.success===true)await jobs.receipt(String(envelope.userId),envelope,data,route);
+      }
       return response;
     },
     async receipt(owner,envelope,response){if(owner&&jobs)await jobs.receipt(owner.userId,envelope,response);},close(){jobs&&(jobs.stopped=true);clearInterval(timer);clearInterval(cleanupTimer);}};

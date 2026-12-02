@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {readFileSync,existsSync,mkdtempSync,rmSync,mkdirSync,writeFileSync} from 'node:fs';
+import {readFileSync,existsSync,mkdirSync,writeFileSync} from 'node:fs';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {join,resolve,extname} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
-import {spawn} from 'node:child_process';
+import {startTestBrowser} from './fixtures/headless-browser.mjs';
 import {randomUUID} from 'node:crypto';
 import {createDiagnostics,hashDiagnosticPassword} from '../diagnostics-server.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url)),folder=await mkdtemp(join(tmpdir(),'imax-diagnostic-ui-')),out=process.env.DIAGNOSTICS_ARTIFACT_DIR||join(tmpdir(),'imax-diagnostics-ui');mkdirSync(out,{recursive:true});
@@ -38,11 +38,9 @@ const server=createServer(async(req,res)=>{
  const file=resolve(root,'.'+path);if(!file.startsWith(root)||!existsSync(file)){res.writeHead(404).end();return;}
  res.setHeader('Content-Type',({'.js':'text/javascript','.css':'text/css','.png':'image/png'}[extname(file)]||'text/plain'));res.end(readFileSync(file));
 });await new Promise(r=>server.listen(0,'127.0.0.1',r));
-const browser=[process.env.CHROME_PATH,'/usr/bin/google-chrome','/usr/bin/chromium','C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'].filter(Boolean).find(existsSync);assert.ok(browser);
-const profile=mkdtempSync(join(tmpdir(),'imax-diag-browser-')),child=spawn(browser,['--headless=new','--disable-gpu','--no-first-run','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{windowsHide:true,stdio:'ignore'});let socket;
+const browser=startTestBrowser('imax-diag-browser-');
 try{
- const file=join(profile,'DevToolsActivePort');for(let n=0;n<200&&!existsSync(file);n++)await new Promise(r=>setTimeout(r,50));assert.ok(existsSync(file));
- const port=readFileSync(file,'utf8').split('\n')[0],pages=await(await fetch('http://127.0.0.1:'+port+'/json/list')).json();socket=new WebSocket(pages.find(p=>p.type==='page').webSocketDebuggerUrl);await new Promise((r,j)=>{socket.onopen=r;socket.onerror=j;});
+ const socket=await browser.connect();
  let seq=0;const waiting=new Map();socket.onmessage=e=>{const m=JSON.parse(e.data),w=waiting.get(m.id);if(!w)return;waiting.delete(m.id);clearTimeout(w.timer);m.error?w.reject(Error(JSON.stringify(m.error))):w.resolve(m.result);};
  const send=(method,params={})=>new Promise((resolve,reject)=>{const id=++seq,timer=setTimeout(()=>reject(Error('Browser timeout '+method)),15000);waiting.set(id,{resolve,reject,timer});socket.send(JSON.stringify({id,method,params}));});
  const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
@@ -85,14 +83,8 @@ try{
  writeFileSync(join(out,'dashboard-phone.png'),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'));
  console.log('Diagnostics browser: protected UI, distinct devices, contour/search filters, XSS-safe names, report copy and responsive layout passed (synthetic data only)');
 } finally {
- socket?.close();
- if (child.exitCode === null && child.signalCode === null) {
-  const exited = new Promise(resolve => child.once('close', resolve));
-  child.kill();
-  await exited;
- }
  server.close();
  await diag.close();
  await rm(folder,{recursive:true,force:true});
- rmSync(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+ await browser.close();
 }

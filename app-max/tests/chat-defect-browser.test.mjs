@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
-import {readFileSync,writeFileSync,existsSync,mkdtempSync,rmSync,mkdirSync} from 'node:fs';
+import {readFileSync,writeFileSync,existsSync,mkdirSync} from 'node:fs';
 import {createServer} from 'node:http';
-import {spawn} from 'node:child_process';
+import {startTestBrowser} from './fixtures/headless-browser.mjs';
 import {join,resolve,extname} from 'node:path';
-import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url)),calls=[],held=[];
 const image='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6Z1sAAAAASUVORK5CYII=';
@@ -59,11 +58,9 @@ const server=createServer(async(req,res)=>{
   res.setHeader('Content-Type',({'.html':'text/html; charset=utf-8','.css':'text/css','.js':'text/javascript','.svg':'image/svg+xml','.png':'image/png'}[extname(file)]||'text/plain'));
   res.end(readFileSync(file));
 });await new Promise(r=>server.listen(0,'127.0.0.1',r));
-const browser=[process.env.CHROME_PATH,'/usr/bin/google-chrome','/usr/bin/chromium','C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'].filter(Boolean).find(existsSync);assert.ok(browser);
-const profile=mkdtempSync(join(tmpdir(),'imax-chat-defect-')),child=spawn(browser,['--headless=new','--disable-gpu','--no-first-run','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{windowsHide:true,stdio:['ignore','ignore','pipe']});let socket,stderr='';child.stderr.on('data',b=>stderr+=b);
+const browser=startTestBrowser('imax-chat-defect-');
 try{
-  const portFile=join(profile,'DevToolsActivePort');for(let n=0;n<200&&!existsSync(portFile);n++)await new Promise(r=>setTimeout(r,50));assert.ok(existsSync(portFile),stderr);
-  const port=readFileSync(portFile,'utf8').split('\n')[0],pages=await(await fetch('http://127.0.0.1:'+port+'/json/list')).json();socket=new WebSocket(pages.find(p=>p.type==='page').webSocketDebuggerUrl);await new Promise((r,j)=>{socket.onopen=r;socket.onerror=j;});
+  const socket=await browser.connect();
   let sequence=0;const waiting=new Map();socket.onmessage=e=>{const m=JSON.parse(e.data),w=waiting.get(m.id);if(!w)return;waiting.delete(m.id);clearTimeout(w.timer);m.error?w.reject(Error(JSON.stringify(m.error))):w.resolve(m.result);};
   const send=(method,params={})=>new Promise((resolve,reject)=>{const id=++sequence,timer=setTimeout(()=>reject(Error('Browser timeout '+method)),15000);waiting.set(id,{resolve,reject,timer});socket.send(JSON.stringify({id,method,params}));});
   const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
@@ -287,6 +284,10 @@ try{
   await click('#defectForwardDialog[open] [data-forward-action="send"]');await wait('__enqueued.length===1');const forwarded=await evaluate('__enqueued[0]');assert.equal(forwarded.length,2);assert.equal(forwarded[0].clientMessageId,ids[0]);assert.equal(forwarded[0].requestId,ids[1]);assert.equal(forwarded[1].file.clientFileId,ids[2]);
   await evaluate('__testForward.toggle(0,true);__testForward.open();__fakeContext={...__fakeContext,session:{scope:"test|another",generation:2}}');await click('#defectForwardDialog[open] [data-forward-action="topics"]');await wait('document.querySelector("#defectForwardDialog[open] [role=alert]")');assert.equal(await evaluate('__enqueued.length'),1);await evaluate('__testForward.close()');
   console.log('Chat/defect browser: staff/client refresh busy/success/error/retry restores the button, blocks duplicate requests and preserves composer/caret; both composers grow/shrink; media retains document in MP/executor/tech; explicit client forwarding preserves bytes, IDs and owner isolation.');
-  await send('Browser.close');socket.close();
-}catch(error){console.error('Synthetic browser failure:',error.message,stderr.slice(-1800));throw error;
-}finally{socket?.close();child.kill();for(const response of held)response.destroy();for(const response of [...reactionResponses,...historyResponses])response.res.destroy();server.closeAllConnections();server.close();try{rmSync(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100});}catch{}}
+}catch(error){console.error('Synthetic browser failure:',error.message,browser.diagnostics.slice(-1800));throw error;
+}finally{
+  for(const response of held)response.destroy();
+  for(const response of [...reactionResponses,...historyResponses])response.res.destroy();
+  server.closeAllConnections();server.close();
+  await browser.close();
+}

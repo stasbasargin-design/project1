@@ -62,9 +62,11 @@
       if(['failed','invalid'].includes(job.state)&&manual)job=await request('/jobs/'+job.id+'/retry',{body:{},signal});
       while(job.state!=='confirmed'){
         guard?.();progress({requestId:job.requestId,state:job.state,percent:100,jobId:job.id});
-        if(['invalid','uncertain','failed'].includes(job.state))throw Object.assign(new Error(job.state==='invalid'?'1С отклонила пакет. Откройте отчёт.':'Отправка не подтверждена. Нужна проверка результата в 1С.'),{status:job.state==='invalid'?422:job.state==='uncertain'?409:Number(job.error?.status)||503,code:job.error?.code||'MEDIA_RECONCILIATION_REQUIRED',jobId:job.id});
+        if(job.state==='uncertain')throw Object.assign(new Error('Требуется сверка результата в 1С по requestId.'),{status:409,code:'MEDIA_RECONCILIATION_REQUIRED',jobId:job.id});
+        if(['invalid','failed'].includes(job.state))throw Object.assign(new Error(job.state==='invalid'?'1С отклонила пакет. Откройте отчёт.':'Отправка не подтверждена. Нужна проверка результата в 1С.'),{status:job.state==='invalid'?422:Number(job.error?.status)||503,code:job.error?.code||'MEDIA_SEND_FAILED',jobId:job.id});
         await pause(2000,signal);job=await request('/jobs/'+job.id,{signal});
       }
+      if(job.response?.success!==true)throw Object.assign(new Error('Результат записи не подтверждён. Требуется сверка в 1С.'),{status:409,code:'ONE_C_RESULT_UNCERTAIN',jobId:job.id});
       progress({requestId:job.requestId,state:'confirmed',jobId:job.id});
       return {...job.response,mediaReceipt:{jobId:job.id,confirmed:true}};
     }

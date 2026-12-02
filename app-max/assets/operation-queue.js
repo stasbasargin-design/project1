@@ -182,7 +182,11 @@
     };
   }
 
+  function requiresReconciliation(code) {
+    return ['ONE_C_RESULT_UNCERTAIN','MEDIA_RECONCILIATION_REQUIRED','LEGACY_RESULT_UNCERTAIN'].includes(code);
+  }
   function isRetryable(error) {
+    if(requiresReconciliation(error?.code))return false;
     const status = Number(error?.status || 0);
     if (status === 422) return false;
     return status === 0 || status >= 500 || error?.name === 'TypeError' || error?.code === 'TIMEOUT';
@@ -240,7 +244,12 @@
       let operation = await store.get(id);
       if (!operation) throw Object.assign(new Error('Сохранённый пакет отправки не найден'),{code:'QUEUE_NOT_FOUND'});
       guard(operation, executionContext);
-      function assertAutomaticRetryAllowed() {
+      function assertRetryAllowed() {
+        if (requiresReconciliation(operation.error)) {
+          throw Object.assign(new Error('Перед повтором требуется сверка по requestId в 1С'), {
+            code:operation.error, status:operation.diagnostic?.status??409, diagnostic:operation.diagnostic, operation, queueStatus:operation.status
+          });
+        }
         if (manual || !['invalid','failed'].includes(operation.status)) return;
         throw Object.assign(new Error('Сохранённый пакет требует ручной проверки перед повтором'), {
           code: operation.error || 'SEND_FAILED',
@@ -250,7 +259,7 @@
           queueStatus: operation.status
         });
       }
-      assertAutomaticRetryAllowed();
+      assertRetryAllowed();
       const attemptLimit = Number(operation.maxAttempts || maxAttempts);
       const claimed = store.claim ? await store.claim(id, owner, LEASE_MS, exclusive) : true;
       const acquired = Boolean(claimed);
@@ -276,7 +285,7 @@
       guard(operation, executionContext);
       // Another tab may reject the operation between the first read and claim.
       // Only the value returned by the atomic claim is authoritative now.
-      assertAutomaticRetryAllowed();
+      assertRetryAllowed();
       if(!operation.envelopeContext&&operation.attempts>0&&!manual&&snapshot()){
         await persistOwned({...operation,status:'failed',error:'LEGACY_RESULT_UNCERTAIN',diagnostic:{status:409,code:'LEGACY_RESULT_UNCERTAIN',requestId:operation.requestId,clientEntryId:operation.clientEntryId,route:operation.method}});
         throw Object.assign(new Error('Результат старой отправки требует сверки в 1С перед повтором'),{status:409,code:'LEGACY_RESULT_UNCERTAIN',operation,queueStatus:'failed'});

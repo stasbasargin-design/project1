@@ -44,7 +44,9 @@ export class PushInstallations{
       if(!current||current.userId!==userId||current.environment!==environment||current.activationId!==input.activationId)throw failure('Installation changed');
       const resourceKey=digest('recipient|'+input.platform+'|'+resource);
       await this.write(resourceKey,{installation:key,activationId:current.activationId});
-      await this.write(key,{...current,enabled:true});return current;
+      const packageInfo=input.platform==='android'&&typeof input.packageName==='string'
+        ? {packageName:['ru.eazia.imax','ru.eazia.imax.mobile'].includes(input.packageName)?input.packageName:'unknown'} : {};
+      await this.write(key,{...current,...packageInfo,enabled:true});return current;
     });
   }
   async pause(userId,environment,input){

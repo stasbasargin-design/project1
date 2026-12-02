@@ -66,10 +66,43 @@ const createQueue = context.ITUS_OPERATION_QUEUE.create;
 context.ITUS_OPERATION_QUEUE.create = options => createQueue({...options, store:queueStore, delays:[0,0,0,0,0]});
 let source=fs.readFileSync(new URL('../assets/app.js',import.meta.url),'utf8');
 source=source.replace("  setAuth(readAuthFromContext(), 'max');",`  window.testApp = {state, currentOrder, startAcceptance, completeAcceptance, requestQualityControl, processProgress, acceptanceHasPhoto, validateProcess, renderSelectedCard, renderMpView, renderTechView, renderExecutorView, openDefectSheet, openAcceptancePhotoSheet, uploadDefectFile, uploadAcceptanceFile, sendDefectText, sendQueuedEntry, commitMediaBatch, renderAcceptancePhoto, renderDefectSheet, verifyDefectEntry, ensureDefectSheet, fileToPayload, renderMessages, errorDiagnostic, diagnosticReport, firstMainView};\n  setAuth(readAuthFromContext(), 'max');`);
+source=source.replace('window.testApp = {state,', 'window.testApp = {call1C, runQueuedDocumentCompletion, sessionSnapshot, resetMedia:()=>{cachedMediaClient=null;}, state,');
 vm.runInContext(source,context);
 const app=context.testApp;
 app.state.userId='123';app.state.orders=[context.ITUS_API.mapOrder(order)];app.state.selectedOrderId='test-order';
 const retainedOrders=app.state.orders;
+{
+  let created=0;
+  context.ITUS_MEDIA_BUFFER={create:()=>({connect:async()=>{},completion:async()=>{created++;}})};
+  const operation={scope:app.sessionSnapshot().scope,id:'previous-complete',kind:'complete',documentKey:'doc',method:'/defects/complete',
+    requestId:'stable-completion',status:'failed',error:'ONE_C_RESULT_UNCERTAIN',body:{documentRef:'doc',orderRef:'order'}};
+  await queueStore.put(operation);
+  try {
+    await app.runQueuedDocumentCompletion('doc',operation,{manual:true});
+    assert.equal(created,0,'reopening an uncertain completion must not schedule a new backend job');
+  } finally { delete context.ITUS_MEDIA_BUFFER;app.resetMedia();queueRecords.delete(operation.id); }
+}
+{
+  const normalFetch=context.fetch;
+  const routes=['/acceptance/complete','/defects/complete','/defects/entries/add',
+    '/internal-chat/messages/send','/clients/messages/send','/internal-chat/files/send','/clients/files/send'];
+  try {
+    for (const raw of ['', '{}', 'null', '[]', '{"success":"true"}', 'not JSON']) {
+      context.fetch=async()=>({ok:true,status:200,text:async()=>raw});
+      for (const route of routes) {
+        await assert.rejects(app.call1C(route,{}, {silent:true}), error=>error.code==='ONE_C_RESULT_UNCERTAIN');
+      }
+    }
+    context.fetch=async()=>{throw new TypeError('connection lost');};
+    await assert.rejects(app.call1C('/acceptance/complete',{}, {silent:true}),error=>error.code==='ONE_C_RESULT_UNCERTAIN' && error.status===0);
+    for (const raw of ['<html>Bad gateway</html>', '{}']) {
+      context.fetch=async()=>({ok:false,status:502,text:async()=>raw});
+      await assert.rejects(app.call1C('/acceptance/complete',{}, {silent:true}),error=>error.code==='ONE_C_RESULT_UNCERTAIN');
+    }
+    context.fetch=async()=>({ok:true,status:200,text:async()=>'{"message":"ok"}'});
+    assert.equal((await app.call1C('/ping')).message,'ok');
+  } finally { context.fetch=normalFetch; }
+}
 let blurCount=0;context.document.activeElement={matches:selector=>selector.includes('textarea'),blur(){blurCount++;}};
 app.state.view='tech';context.ITUS_BACK();assert.equal(blurCount,1);assert.equal(app.state.view,'tech');context.document.activeElement=null;
 app.state.view='tech';context.ITUS_BACK();assert.equal(app.state.view,'orders');assert.equal(app.state.orders,retainedOrders);

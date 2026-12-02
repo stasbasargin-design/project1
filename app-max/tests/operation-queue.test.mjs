@@ -13,6 +13,18 @@ function memoryStore() {
 
 // Queues are isolated by user/API scope.
 {
+  const store=memoryStore();let sent=0;
+  const queue=context.ITUS_OPERATION_QUEUE.create({store,delays:[0],sender:async()=>{
+    sent++;
+    throw Object.assign(new Error('Unconfirmed write'),{status:0,code:'ONE_C_RESULT_UNCERTAIN'});
+  }});
+  const item=await queue.prepare({id:'uncertain',scope:'one',method:'/defects/complete',requestId:'same-request',body:{documentRef:'same-document'}});
+  await assert.rejects(queue.run(item.id),error=>error.code==='ONE_C_RESULT_UNCERTAIN');
+  await assert.rejects(queue.run(item.id,{manual:true}),error=>error.code==='ONE_C_RESULT_UNCERTAIN');
+  assert.equal(sent,1,'an ordinary retry cannot replay an ambiguous write');
+  assert.equal((await store.get(item.id)).requestId,item.requestId);
+}
+{
   const store = memoryStore();
   const queue = context.ITUS_OPERATION_QUEUE.create({store, delays:[0,0,0,0,0], sender:async () => ({success:true})});
   await queue.prepare({id:'test|user-a|complete:doc-1', scope:'test|user-a', method:'/acceptance/complete', kind:'complete', requestId:'stable-complete', body:{documentRef:'doc-1'}});

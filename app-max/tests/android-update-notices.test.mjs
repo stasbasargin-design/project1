@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';import {mkdtemp,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';
 import {PushInstallations} from '../push-installations.mjs';
+import {createHash} from 'node:crypto';
 import {AndroidUpdateNotices,captureAndroidSubscription,olderAndroidVersion,androidSubscriptionActivation} from '../android-update-notices.mjs';
 const directory=await mkdtemp(join(tmpdir(),'imax-release-notices-'));
 const release={enabled:true,notify:true,packageName:'ru.eazia.imax',version:'2.9.8',versionCode:2908,sha256:'a'.repeat(64),commit:'b'.repeat(40)};
@@ -7,7 +8,7 @@ try{
  assert.equal(olderAndroidVersion('2.9.7','2.9.8'),true);assert.equal(olderAndroidVersion('2.9.10','2.9.8'),false);
  for(const value of ['','unknown','2.9','bad.9.1','99999999999999999999.1.0'])assert.equal(olderAndroidVersion(value,'2.9.8'),false);
  const registry=new PushInstallations(join(directory,'registry'));
- async function register(id,environment,version,platform='android'){
+ async function register(id,environment,version,platform='android',packageName){
   const input={platform,clientInstanceId:'synthetic-'+id,userId:'111',version:'i-max-'+version,token:'token-'+id};
   const begun=await registry.begin('111',environment,input);
   const upstream=new Response(JSON.stringify({success:true,data:{registered:true}}));
@@ -15,7 +16,7 @@ try{
   const captured=await captureAndroidSubscription(registry,upstream,Buffer.from(JSON.stringify(input)),environment,activation);
   assert.deepEqual(await upstream.json(),{success:true,data:{registered:true}},'1C response remains unchanged');
   if(platform==='android')assert.equal(captured,true);else assert.equal(captured,false);
-  await registry.bind('111',environment,{...input,activationId:begun.activationId,...(platform==='web'?{subscription:{endpoint:'https://synthetic.invalid/'+id}}:{})});
+  await registry.bind('111',environment,{...input,activationId:begun.activationId,packageName,...(platform==='web'?{subscription:{endpoint:'https://synthetic.invalid/'+id}}:{})});
   return {...input,activationId:begun.activationId};
  }
  const old=await register('old','test','2.9.3');await register('equal','test','2.9.8');await register('newer','test','2.9.10');await register('prod','production','2.9.3');await register('web','test','2.9.3','web');
@@ -66,5 +67,42 @@ try{
  assert.equal(invitations.length,1);assert.equal(invitations[0].data.type,'mobile_install_invitation');
  assert.match(invitations[0].data.itusBody,/Оставьте I-MAX 2.9.9/);
  assert.match(invitations[0].data.itusBody,/updates\/android\/mobile\//);
+ const mobilePackage='ru.eazia.imax.mobile',legacyPackage='ru.eazia.imax';
+ const mobile301=await register('mobile301','production','3.0.1');
+ await register('mobile302','production','3.0.2');
+ await register('mobile303','production','3.0.3');
+ await register('mobileTest','test','3.0.1');
+ await register('declaredMobile','production','2.9.9','android',mobilePackage);
+ await register('declaredLegacy','production','3.0.1','android',legacyPackage);
+ const ambiguous=await register('both2910','production','2.9.10');
+ const mobileRelease={...release,packageName:mobilePackage,version:'3.0.2',versionCode:3002};
+ const updates=[];
+ const notices=(offer,migration=false)=>new AndroidUpdateNotices({registry,environment:'production',migration,
+   release:()=>offer,verify:async()=>{},send:async message=>updates.push(message)});
+ await notices({...mobileRelease,notify:false}).run();
+ assert.equal(updates.length,0);
+ await Promise.all([notices(mobileRelease).run(),notices(mobileRelease).run()]);
+ assert.deepEqual(updates.map(x=>x.token).sort(),[mobile301.token,ambiguous.token,'token-declaredMobile'].sort(),
+   'regular Mobile release reaches only older eligible registrations in the same environment');
+ for(const message of updates){
+   assert.equal(message.android.restrictedPackageName,mobilePackage);
+   assert.equal(message.data.type,'app_update_available');
+   assert.equal(message.data.environment,'production');
+ }
+ updates.length=0;
+ await notices({...mobileRelease,packageName:legacyPackage}).run();
+ assert.deepEqual(updates.map(x=>x.token).sort(),['token-prod',ambiguous.token,'token-declaredLegacy'].sort(),
+   'the two packages have independent receipts even where historic version names overlap');
+ assert.ok(updates.every(x=>x.android.restrictedPackageName===legacyPackage));
+ updates.length=0;
+ await notices(migration,true).run();
+ assert.deepEqual(updates.map(x=>x.token),['token-prod']);
+ assert.equal(updates[0].android.restrictedPackageName,legacyPackage);
+ const pilot=await register('pilot','production','3.0.0');
+ const pilotReceipt=createHash('sha256').update('apk-update|production|'+registry.key('android',pilot.clientInstanceId)+'|3001').digest('hex');
+ await registry.write(pilotReceipt,{state:'uncertain',environment:'production',versionCode:3001});
+ updates.length=0;
+ await notices({...mobileRelease,version:'3.0.1',versionCode:3001}).run();
+ assert.ok(!updates.some(x=>x.token===pilot.token),'the first regular check preserves existing 3.0.1 pilot claims');
  console.log('APK release Push: only older confirmed Android registrations, equal/newer/unknown/web/paused skipped, durable concurrent deduplication, token rotation, lost FCM reply, environment switch and APK hash gate passed.');
 }finally{await rm(directory,{recursive:true,force:true});}

@@ -51,7 +51,7 @@
   }
   async function bind(media,extra){
     const current=await begin(media,extra);
-    await installation(media,'bind',{...extra,activationId:current.activationId});
+    await installation(media,'bind',{...extra,activationId:current.activationId,...(native()?{packageName:'ru.eazia.imax.mobile'}:{})});
     activation={...current,enabled:true};
     root.localStorage.setItem(activationKey,JSON.stringify(activation));
     await workerState(activation);

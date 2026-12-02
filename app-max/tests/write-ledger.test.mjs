@@ -22,7 +22,35 @@ try{
  assert.equal((await ledger.run('111','/defects/entries/add',rejected,validation)).status,422);await ledger.run('111','/defects/entries/add',rejected,validation);assert.equal(checks,1);
  valid=true;assert.equal((await ledger.run('111','/defects/entries/add',rejected,validation,{manual:true})).status,200);assert.equal(checks,2);
  const connect={...body,requestId:'connect-failure',clientEntryId:'connect-entry'};let connects=0;
- const connection=async()=>{if(!connects++)throw Object.assign(new TypeError('Connect refused'),{cause:{code:'ECONNREFUSED'}});return new Response('{}');};
+ const connection=async()=>{if(!connects++)throw Object.assign(new TypeError('Connect refused'),{cause:{code:'ECONNREFUSED'}});return Response.json({success:true});};
  await assert.rejects(ledger.run('111','/defects/entries/add',connect,connection),error=>error.code==='ONE_C_CONNECT_FAILED');await ledger.run('111','/defects/entries/add',connect,connection);assert.equal(connects,2);
- console.log('Write ledger: broken upstream deduplicated, logical IDs, concurrency/restart, payload conflict, lost reply held, checked 422 retry and safe preconnect retry passed');
+ const route='/defects/entries/add';
+ for(const [index,[status,raw]] of [[200,''],[200,'{}'],[200,'null'],[200,'{"success":"true"}'],[200,'{"data":{"saved":true}}'],[202,'{"success":true}'],[409,'{"success":false}']].entries()){
+   const operation={...body,requestId:'ambiguous-'+index,clientEntryId:'ambiguous-entry-'+index};
+   let count=0;
+   const ambiguous=async()=>{count++;return new Response(raw,{status});};
+   for(const runner of [ledger,restored]){
+     await assert.rejects(runner.run('111',route,operation,ambiguous,{manual:true}),error=>error.status===409&&error.code==='ONE_C_RESULT_UNCERTAIN',`Ambiguous ${status} ${raw} must wait for reconciliation`);
+   }
+   assert.equal(count,1);
+ }
+ // Simulate records persisted before explicit acknowledgements were required.
+ const record=(await store.list('writes')).find(row=>row.requestId===body.requestId);
+ for(const legacy of [{state:'confirmed',status:200,raw:''},{state:'confirmed',status:200,raw:'{}'},{state:'rejected',status:409,raw:'{"success":false}'},{state:'rejected',status:202,raw:'{"success":true}'}]){
+   await store.put('writes',record.key,{...record,...legacy});
+   await assert.rejects(restored.run('111',route,body,send,{manual:true}),error=>error.code==='ONE_C_RESULT_UNCERTAIN');
+   assert.equal((await store.get('writes',record.key)).state,'uncertain');
+   assert.equal(writes,1);
+ }
+ for(const [status,raw] of [[422,''],[429,'<html>Rate limited</html>']]){
+   const operation={...body,requestId:'http-rejected-'+status,clientEntryId:'http-entry-'+status};
+   let count=0;
+   const reply=async()=>{count++;return new Response(raw,{status});};
+   const rejected=await ledger.run('111',route,operation,reply);
+   assert.equal(rejected.status,status);assert.equal(await rejected.text(),raw);
+   assert.equal((await restored.run('111',route,operation,reply)).status,status);
+   assert.equal(count,1);
+   assert.equal((await restored.run('111',route,operation,async()=>Response.json({success:true}),{manual:true})).status,200);
+ }
+ console.log('Write ledger: explicit acknowledgement, durable uncertainty, deduplication, 422 and preconnect retry passed');
 }finally{await rm(folder,{recursive:true,force:true});}

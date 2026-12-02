@@ -88,7 +88,7 @@ const vite=await import('../vite.config.js');
 const developmentPlugin=vite.default.plugins.find(p=>p.name==='itus-development-test-api');
 assert.equal(developmentPlugin.apply,'serve');
 assert.match(developmentPlugin.transformIndexHtml()[0].children,/ITUS_VITE_DEV=true/);
-const storage=new Map([['itus.maxUserId','111']]),nativeStates=[],clientCalls=[];
+const storage=new Map([['itus.maxUserId','111']]),nativeStates=[],clientCalls=[],bindRequests=[];
 let serverRevision=0;
 function client(bridge='injected'){
   let reloaded=false;
@@ -105,6 +105,7 @@ function client(bridge='injected'){
       clientCalls.push(url);
       if(url.endsWith('/config'))return {ok:true,json:async()=>({success:true,data:{test:true,production:true,isolatedPush:true}})};
       const body=JSON.parse(options.body),environment=url.includes('/contours/production/')?'production':'test';
+      if(body.action==='bind')bindRequests.push(body);
       const data=body.action==='begin'?{environment,userId:'111',activationId:'activation-'+(++serverRevision),enabled:false}:{enabled:body.action==='bind'};
       return {ok:true,json:async()=>({success:true,data})};
     }};
@@ -118,6 +119,7 @@ assert.match(upgraded.config.ONE_C_API_BASE_URL,/\/contours\/production\/api\/1c
 assert.equal(client().env.initialUserId(),'','later reloads cannot restore a logged-out production user from test credentials');
 storage.set('itus.environment:https://imax.example/p/max-service','test');
 const firstClient=client();await firstClient.env.load();await firstClient.env.begin(media);await firstClient.env.bind(media,{token:'token'});
+assert.equal(bindRequests.at(-1).packageName,'ru.eazia.imax.mobile','Android bind identifies this APK to the release notifier');
 const oldActivation=firstClient.env.activationId();
 assert.equal(firstClient.env.accepts({environment:'test',activationId:oldActivation}),true);
 assert.equal(firstClient.env.accepts({environment:'production',activationId:oldActivation}),false);
