@@ -60,6 +60,7 @@
     search: '', pollTimer: null, initialized: false, failedOperationId: '', failedOperationReport: '', completionKey: '', completionStatus: null, queuedOperations: []
   };
   let pendingPushTarget = null;
+  let interruptedDefectRead = null;
   const handledPushTargets = new Set();
   const activeCompletions = new Map();
   const pendingDefectVerifications = new Set();
@@ -289,6 +290,7 @@
   function setAuth(id, mode) {
     state.updateCheckReady=false;
     sessionGeneration++;
+    interruptedDefectRead = null;
     orderSelectionRevision++;orderLoadingRef='';
     for (const controller of sessionRequests) controller.abort();
     sessionRequests.clear();
@@ -616,13 +618,27 @@
     }
   }
 
+  async function resumeInterruptedDefectRead() {
+    const saved = interruptedDefectRead;
+    interruptedDefectRead = null;
+    if (!saved || !saved.current()) return false;
+    await openPushTarget(saved.target);
+    if (interruptedDefectRead) throw Object.assign(new Error('Ожидаем подключения для открытия дефектовки'),{code:'NETWORK_RECOVERY_PENDING'});
+    return true;
+  }
+
   async function recoverConnectionReads() {
     if(!state.userId||state.loading)return false;
     const session=sessionSnapshot();
     if(!state.initialized||state.error){
       await initialize({readOnlyRecovery:true});assertSession(session);
       if(state.error||!state.initialized)throw Object.assign(new Error('Ожидаем восстановления подключения'),{code:'NETWORK_RECOVERY_PENDING'});
+      await resumeInterruptedDefectRead();
       return true;
+    }
+    if(interruptedDefectRead){
+      if(state.busy)return false;
+      if(await resumeInterruptedDefectRead())return true;
     }
     if(!$('overlay').classList.contains('hidden')||state.busy){
       await call1C('/orders/list',{status:'active'},{silent:true});assertSession(session);return true;
@@ -2361,7 +2377,16 @@
     orderLoadingRef = '';
     const current = () => selection === orderSelectionRevision && sheetCurrent(context) && state.view === previousView
       && (!target.activationId || ENVIRONMENTS?.accepts(target, state.userId));
-    const order = await readOrder(target.orderRef,session);
+    let order;
+    try {
+      order = await readOrder(target.orderRef,session);
+    } catch (error) {
+      // Only a failed order lookup can be resumed. Business operations use their own queues.
+      const lostConnection = ['TIMEOUT','NETWORK_TIMEOUT','NETWORK_CONNECT','NETWORK_IO','NETWORK_OFFLINE',
+        'NETWORK_CHANGED','NETWORK_DNS','NETWORK_BUSY'].includes(error?.code);
+      if (lostConnection && current()) interruptedDefectRead = {target,current};
+      throw error;
+    }
     if (!current()) return false;
     if ((order.orderRef || order.id) !== target.orderRef) throw new Error('Заказ-наряд не найден или недоступен');
     if (order.defectDocumentRef !== target.documentRef) throw new Error('Дефектовка не найдена или не соответствует заказ-наряду');
@@ -2416,6 +2441,7 @@
     }
     const key = pushTargetKey(target);
     if (handledPushTargets.has(key)) return true;
+    interruptedDefectRead = null;
     handledPushTargets.add(key);
     if (handledPushTargets.size > 100) handledPushTargets.delete(handledPushTargets.values().next().value);
     try {
@@ -2675,6 +2701,7 @@
   }
 
   async function setView(view) {
+    interruptedDefectRead = null;
     if (messenger && (view === 'chat' || view === 'clients') && (state.views.chat || state.views.clients)) {
       state.view='chat';document.body.classList.add('messenger-view');renderUser();renderTabs();renderNotifications();
       return messenger.enter(view === 'clients' ? 'clients' : 'staff');

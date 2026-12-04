@@ -33,7 +33,7 @@ function client({launch, native = false, coldTap, tabs = ['orders','tech']} = {}
       if(path.endsWith('/environments/config')) data={production:true,test:true,isolatedPush:true};
       if(path === '/auth/max') data={user:{name:'Synthetic technician',roleName:'tech'},availableTabs:tabs};
       if(path === '/orders/list') data={orders:[{...baseline,defectDocumentRef:'cached-document'}]};
-      if(path === '/orders/get') data={order:fixture.order};
+      if(path === '/orders/get') {if(fixture.orderReadError)throw fixture.orderReadError;data={order:fixture.order};}
       if(path === '/defects/start') {
         await fixture.paused;
         data={documentRef:fixture.sheetRef, entries:[{entryRef:'row-1',text:'Verified document contents'}]};
@@ -56,7 +56,7 @@ function client({launch, native = false, coldTap, tabs = ['orders','tech']} = {}
   // Expose state and the same actions invoked by the login and notification buttons.
   const startup="  setAuth(readAuthFromContext(), 'max');";
   vm.runInContext(source('assets/app.js').replace(startup,
-    "  window.testClient={state,openPushTarget,openNotification,pollNotifications,setAuth,initialize};\n"+startup),scope);
+    "  window.testClient={state,openPushTarget,openNotification,pollNotifications,setAuth,initialize,recoverConnectionReads,setView};\n"+startup),scope);
   const app=scope.testClient;
   return {app,scope,calls,element,fixture,location,
     reads:()=>calls.filter(x=>['/orders/get','/defects/start'].includes(x.path)).map(x=>x.path),
@@ -118,6 +118,26 @@ for(const [change,order,sheetRef,reads] of [
 {
   const run=client({tabs:['chat']});await run.login();await run.app.openPushTarget(target);
   assert.deepEqual(run.reads(),[],'users without an order/workshop tab cannot open the sheet');
+}
+for (const outcome of ['recover','switch','revoke','denied']) {
+  const run=client({native:true});await run.login();
+  run.fixture.orderReadError=Object.assign(new Error('read failed'),outcome==='denied'?{status:403}:{code:'NETWORK_TIMEOUT'});
+  await run.app.openPushTarget(target);
+  assert.deepEqual(run.reads(),['/orders/get']);
+  if(outcome==='recover'){
+    run.app.state.busy=true;assert.equal(await run.app.recoverConnectionReads(),false);run.app.state.busy=false;
+    await assert.rejects(run.app.recoverConnectionReads(),{code:'NETWORK_RECOVERY_PENDING'});
+    assert.deepEqual(run.reads(),['/orders/get','/orders/get']);
+  }
+  run.fixture.orderReadError=null;
+  if(outcome==='switch')await run.app.setView('tech');
+  if(outcome==='revoke')run.deactivate();
+  await run.app.recoverConnectionReads();
+  assert.deepEqual(run.reads(),outcome==='recover'?['/orders/get','/orders/get','/orders/get','/defects/start']:['/orders/get'],outcome);
+  if(outcome==='recover'){
+    assert.match(run.element('sheetBody').innerHTML,/Verified document contents/);
+    await run.app.recoverConnectionReads();assert.equal(run.reads().length,4);
+  }
 }
 for(const expire of [run=>run.deactivate(),run=>run.app.setAuth('456','max')]){
   const run=client();await run.login();
