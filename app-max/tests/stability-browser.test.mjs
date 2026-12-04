@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import {readFileSync,writeFileSync,existsSync,mkdtempSync,rmSync,mkdirSync} from 'node:fs';
+import {readFileSync,writeFileSync,existsSync,mkdirSync} from 'node:fs';
 import {createServer} from 'node:http';
-import {spawn} from 'node:child_process';
+import {startTestBrowser} from './fixtures/headless-browser.mjs';
 import {join,extname,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
@@ -10,12 +10,9 @@ const hooks=`<script>window.auditCalls=[];const baseFetch=window.fetch;window.fe
 const html=readFileSync(join(root,'index.html'),'utf8').replace('<script src="./config/itus.config.js">','<script src="./assets/preview-fixtures.js"></script><script src="./config/itus.config.js">').replace('<script src="./assets/app.js"></script>',hooks+'<script src="./assets/app.js"></script>');
 const server=createServer((req,res)=>{const path=new URL(req.url,'http://local.test').pathname,file=path==='/'?null:resolve(root,'.'+path);if(file&&(!file.startsWith(root)||!existsSync(file))){res.writeHead(404).end();return;}res.setHeader('Content-Type',file?({'.css':'text/css','.js':'text/javascript','.svg':'image/svg+xml','.png':'image/png'}[extname(file)]||'text/plain'):'text/html; charset=utf-8');res.end(file?readFileSync(file):html);});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
-const browser=[process.env.CHROME_PATH,'/usr/bin/google-chrome','/usr/bin/chromium','/usr/bin/chromium-browser','C:/Program Files/Google/Chrome/Application/chrome.exe','C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'].filter(Boolean).find(existsSync);assert.ok(browser);
-const profile=mkdtempSync(join(tmpdir(),'imax-audit-1030-')),child=spawn(browser,['--headless=new','--disable-gpu','--disable-gpu-compositing','--no-first-run','--remote-debugging-port=0',`--user-data-dir=${profile}`,'about:blank'],{windowsHide:true,stdio:['ignore','ignore','pipe']});
-let errors='',socket;child.stderr.on('data',c=>errors+=c);
+const browser=startTestBrowser('imax-stability-', ['--disable-gpu-compositing']);
 try{
- const portFile=join(profile,'DevToolsActivePort');for(let n=0;n<200&&!existsSync(portFile);n++)await new Promise(r=>setTimeout(r,50));assert.ok(existsSync(portFile),errors);
- const port=readFileSync(portFile,'utf8').split('\n')[0],pages=await(await fetch('http://127.0.0.1:'+port+'/json/list')).json();socket=new WebSocket(pages.find(x=>x.type==='page').webSocketDebuggerUrl);await new Promise((r,j)=>{socket.onopen=r;socket.onerror=j;});
+  const socket=await browser.connect();
  let seq=0;const waiting=new Map();socket.onmessage=e=>{const m=JSON.parse(e.data),w=waiting.get(m.id);if(!w)return;waiting.delete(m.id);clearTimeout(w.timer);m.error?w.reject(Error(JSON.stringify(m.error))):w.resolve(m.result);};
  const send=(method,params={})=>new Promise((resolve,reject)=>{const id=++seq,timer=setTimeout(()=>reject(Error('CDP timeout '+method)),15000);waiting.set(id,{resolve,reject,timer});socket.send(JSON.stringify({id,method,params}));});
  const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
@@ -43,5 +40,8 @@ try{
  assert.equal(first,chatBefore+1);assert.equal(chat.sendCalls,first+1);assert.equal(chat.buttonDisabled,false);assert.equal(chat.draft,'');await screenshot('second-chat-send-succeeded');
  // No request leaves localhost: the review fixture supplies every API response.
  const geometry=await evaluate(`(()=>{const out={innerHeight,innerWidth,bodyClass:document.body.className,scale:document.documentElement.dataset.displaySize};for(const s of ['.phone','.top','#tabs','#notifications','#app','.messenger','.msg-conversation','.msg-history','.msg-compose']){const e=document.querySelector(s),r=e?.getBoundingClientRect(),c=e&&getComputedStyle(e);out[s]=r?{top:r.top,bottom:r.bottom,height:r.height,overflow:c.overflow,flex:c.flex,minHeight:c.minHeight}:null;}return out;})()`);
- const result={version:JSON.parse(readFileSync(join(root,'package.json'),'utf8')).version,defectReopen:defect,secondChatSend:chat,geometry,liveDataUsed:false};writeFileSync(join(out,'journeys.json'),JSON.stringify(result,null,2));console.log(JSON.stringify(result));await send('Browser.close');socket.close();
-}finally{socket?.close();child.kill();server.close();try{rmSync(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100});}catch{}}
+ const result={version:JSON.parse(readFileSync(join(root,'package.json'),'utf8')).version,defectReopen:defect,secondChatSend:chat,geometry,liveDataUsed:false};writeFileSync(join(out,'journeys.json'),JSON.stringify(result,null,2));console.log(JSON.stringify(result));
+}finally{
+  server.close();
+  await browser.close();
+}

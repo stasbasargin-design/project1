@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 
-export function startTestBrowser(prefix) {
+export function startTestBrowser(prefix, extraArgs = []) {
   const executable = [
     process.env.CHROME_PATH, '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
     'C:/Program Files/Google/Chrome/Application/chrome.exe',
@@ -16,7 +16,7 @@ export function startTestBrowser(prefix) {
   const profile = mkdtempSync(join(tmpdir(), prefix));
   const child = spawn(executable, [
     '--headless=new', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0',
-    '--user-data-dir=' + profile, 'about:blank'
+    ...extraArgs, '--user-data-dir=' + profile, 'about:blank'
   ], {windowsHide:true, stdio:['ignore', 'ignore', 'pipe']});
   let diagnostics = '', port, socket, spawnError;
   child.on('error', error => { spawnError = error; });

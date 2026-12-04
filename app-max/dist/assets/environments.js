@@ -82,7 +82,7 @@
     root.localStorage.setItem(selectionKey,id);
     root.location.reload();
   }
-  function accepts(data){return Boolean(activation?.enabled&&data?.environment===chosen&&data?.activationId===activation.activationId);}
+  function accepts(data,userId){return Boolean(activation?.enabled&&(!userId||activation.userId===userId)&&data?.environment===chosen&&data?.activationId===activation.activationId);}
   root.addEventListener('storage',event=>{
     if(event.key===selectionKey&&root.localStorage.getItem(selectionKey)!==chosen)root.location.reload();
     if(event.key===activationKey){try{const value=JSON.parse(event.newValue||'null');activation=value?.environment===chosen?value:null;}catch{activation=null;}}

@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
-import {readFileSync,existsSync,mkdtempSync,rmSync} from 'node:fs';
+import {readFileSync,existsSync} from 'node:fs';
 import {createServer} from 'node:http';
-import {spawn} from 'node:child_process';
+import {startTestBrowser} from './fixtures/headless-browser.mjs';
 import {join,resolve,extname} from 'node:path';
-import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url)),calls=[],held=[];
 const nativeBridge=process.argv.includes('--native-bridge');
@@ -32,14 +31,9 @@ const server=createServer(async(req,res)=>{
   res.setHeader('Content-Type',({'.html':'text/html; charset=utf-8','.css':'text/css','.js':'text/javascript','.svg':'image/svg+xml','.png':'image/png'}[extname(file)]||'text/plain'));res.end(file.endsWith(join('assets','app.js'))?readFileSync(file,'utf8').replace('  if (state.userId) initialize();','  window.__connectionFixture={call:call1C};\n  if (state.userId) initialize();'):readFileSync(file));
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
-const browser=[process.env.CHROME_PATH,'/usr/bin/google-chrome','/usr/bin/chromium','C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'].filter(Boolean).find(existsSync);assert.ok(browser);
-const profile=mkdtempSync(join(tmpdir(),'imax-environment-browser-'));
-const child=spawn(browser,['--headless=new','--disable-gpu','--no-first-run','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{windowsHide:true,stdio:['ignore','ignore','pipe']});
-let socket;
+const browser=startTestBrowser('imax-connection-');
 try{
-  const portFile=join(profile,'DevToolsActivePort');for(let n=0;n<200&&!existsSync(portFile);n++)await new Promise(r=>setTimeout(r,50));assert.ok(existsSync(portFile));
-  const port=readFileSync(portFile,'utf8').split('\n')[0],pages=await(await fetch('http://127.0.0.1:'+port+'/json/list')).json();
-  socket=new WebSocket(pages.find(p=>p.type==='page').webSocketDebuggerUrl);await new Promise((r,j)=>{socket.onopen=r;socket.onerror=j;});
+  const socket=await browser.connect();
   let sequence=0;const waiting=new Map();socket.onmessage=e=>{const message=JSON.parse(e.data),call=waiting.get(message.id);if(!call)return;waiting.delete(message.id);clearTimeout(call.timer);message.error?call.reject(Error(JSON.stringify(message.error))):call.resolve(message.result);};
   const send=(method,params={})=>new Promise((resolve,reject)=>{const id=++sequence,timer=setTimeout(()=>reject(Error('Browser timeout '+method)),15000);waiting.set(id,{resolve,reject,timer});socket.send(JSON.stringify({id,method,params}));});
   const evaluate=async expression=>{const response=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(response.exceptionDetails)throw Error(JSON.stringify(response.exceptionDetails));return response.result.value;};
@@ -70,5 +64,9 @@ try{
   assert.equal(await evaluate('__nativeCalls.some(x=>/\\/(files|complete|entries)/.test(x))'),false);
   held[0].end(JSON.stringify({success:true,data:{}}));await settle();
   console.log('Android browser journey: broken WebView fetch, native login/config/orders/chat, offline → mobile automatic recovery, preserved draft and one in-flight file with unchanged IDs passed');
-  await send('Browser.close');socket.close();
-}finally{socket?.close();child.kill();for(const response of held)response.destroy();server.close();try{rmSync(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100});}catch{}}
+}finally{
+  for(const response of held)response.destroy();
+  server.closeAllConnections();
+  server.close();
+  await browser.close();
+}

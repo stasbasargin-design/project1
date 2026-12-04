@@ -280,8 +280,9 @@
       const preview=safeUrl(file.previewUrl);
       const thumbnail=image&&preview?`<img src="${escape(preview)}" alt="${escape(file.fileName)}" loading="lazy">`:'';
       const extension=(String(file.fileName||'').match(/(\.[a-z0-9]{1,10})$/i)||['',''])[1];
-      const action=image?'Открыть фото':(video?'Смотреть видео':'Скачать файл');
-      return `<div class="msg-file ${image?'is-image':''}"><div id="msg-media-${mi}-${fi}" class="msg-media">${thumbnail}</div><span>${escape(file.fileName)}</span><small>${extension?escape(extension.slice(1).toUpperCase())+' · ':''}${bytes? (bytes/1024/1024).toFixed(1)+' МБ':''}</small><button data-action="msg-media" data-mi="${mi}" data-fi="${fi}">${action}</button></div>`;
+      const indices=`data-mi="${mi}" data-fi="${fi}"`;
+      const previewButton=image||video?`<button data-action="msg-media" ${indices}>${video?'Смотреть видео':'Открыть фото'}</button>`:'';
+      return `<div class="msg-file ${image?'is-image':''}"><div id="msg-media-${mi}-${fi}" class="msg-media">${thumbnail}</div><span>${escape(file.fileName)}</span><small>${extension?escape(extension.slice(1).toUpperCase())+' · ':''}${bytes? (bytes/1024/1024).toFixed(1)+' МБ':''}</small>${previewButton}<button data-action="msg-download" ${indices} aria-label="Скачать ${escape(file.fileName)}">Скачать</button></div>`;
     }
     function pollHtml(message){
       if(!message.poll?.question)return '';
@@ -531,13 +532,16 @@
       else if(/^image\//.test(mime)){const img=document.createElement('img');img.src=url;img.alt=file.fileName;slot.replaceChildren(img);}
       else{const a=document.createElement('a');a.href=url;a.target='_blank';a.rel='noopener';a.download=file.fileName;a.click();}
     }
-    async function media(mi,fi,{skipLink=false}={}){
+    async function media(mi,fi,{skipLink=false,download=false}={}){
       const s=source,id=selected,generation=epoch,selection=selectionEpoch,who=owner();
       const active=()=>generation===epoch&&selection===selectionEpoch&&who===owner()&&isVisibleThread(s,id);
       const sameOwner=()=>generation===epoch&&who===owner();
       const thread=key(s,id),message=cache[thread]?.[mi];let file=message?.attachments?.[fi];if(!file)return;
       const slot=document.getElementById(`msg-media-${mi}-${fi}`);if(!slot)return;
       const mime=file.mimeType||'application/octet-stream',stableKey=attachmentKey(s,id,message?.messageRef,file);
+      const save=record=>root.ITUS_ATTACHMENT_SAVE.save({fileName:file.fileName,mimeType:mime,...record},active);
+      const preferTicket=download&&file.fileRef&&message.hasServerMessageRef&&file.sizeBytes>10*1024*1024;
+      if(download&&!preferTicket&&(file.contentBase64||file.contentBlob))return save({base64:file.contentBase64,blob:file.contentBlob});
       function display(url,retryLink=false){
         if(!/^(video|image)\//.test(mime)){
           const a=document.createElement('a');a.href=url;a.target='_blank';a.rel='noopener';a.download=file.fileName;a.click();return;
@@ -561,9 +565,11 @@
       if(record?.expires&&record.expires<Date.now()){mediaMemory.delete(stableKey);record=null;}
       if(!record&&stableKey){record=await readStore('media',stableKey);if(!active())return;if(record?.owner===who&&Date.now()-record.updatedAt<CACHE_TTL)mediaMemory.set(stableKey,record);else record=null;}
       if(!active())return;
-      if(!record&&file.contentBase64){try{const raw=atob(file.contentBase64.replace(/^data:[^,]*,/,''));record={blob:new Blob([Uint8Array.from(raw,c=>c.charCodeAt(0))],{type:mime}),size:raw.length,updatedAt:Date.now(),owner:who,key:stableKey};}catch{record=null;}}
+      if(preferTicket&&record?.blob)record=null;
+      if(!preferTicket&&!record&&file.contentBase64){try{const raw=atob(file.contentBase64.replace(/^data:[^,]*,/,''));record={blob:new Blob([Uint8Array.from(raw,c=>c.charCodeAt(0))],{type:mime}),size:raw.length,updatedAt:Date.now(),owner:who,key:stableKey};}catch{record=null;}}
       const readyLink=skipLink?'':safeUrl(file.downloadUrl);
-      if(!record&&readyLink&&/^(video|image)\//.test(mime))return display(readyLink,true);
+      if(download&&!record&&readyLink&&(!stableKey||!message.hasServerMessageRef))return save({url:readyLink});
+      if(!download&&!record&&readyLink&&/^(video|image)\//.test(mime))return display(readyLink,true);
       if(!record&&file.fileRef&&!message?.hasServerMessageRef)return toast('1С не передала идентификатор сообщения для вложения',true);
       if(!record&&stableKey){
         let pending=mediaLoading.get(stableKey);
@@ -572,17 +578,25 @@
           const binary=await options.attachment?.(endpoints(s)+'/messages/list',{...params(s,id),includeAttachmentContent:true,messageRef:message.messageRef,attachmentRef:file.fileRef},file.sizeBytes);
           if(!sameOwner())return null;
           if(binary?.url){const saved={url:binary.url,expires:Date.now()+9*60*1000,owner:who,key:stableKey};mediaMemory.set(stableKey,saved);return saved;}
+          if(preferTicket)throw Error('Для большого файла требуется подключение файлов');
           const response=await call(endpoints(s)+'/messages/list',{...params(s,id),includeAttachmentContent:true,messageRef:message.messageRef,attachmentRef:file.fileRef},{silent:true});
           if(!sameOwner())return null;
-          const fresh=api.extractItems(response,['messages']).map(api.normalizeMessage);cache[thread]=mergeMessages(cache[thread],fresh);void persistThread(thread);
-          const matched=cache[thread].find(item=>item.messageRef===message.messageRef)?.attachments?.find(item=>item.fileRef===file.fileRef);
+          const fresh=api.extractItems(response,['messages']).map(api.normalizeMessage);
+          const matched=fresh.find(item=>item.messageRef===message.messageRef)?.attachments?.find(item=>item.fileRef===file.fileRef);
+          if(!matched?.contentBase64&&safeUrl(matched?.downloadUrl))return {url:safeUrl(matched.downloadUrl),expires:Date.now()+60000,direct:true};
           if(!matched?.contentBase64)return null;
           const raw=atob(matched.contentBase64.replace(/^data:[^,]*,/,''));const saved={key:stableKey,owner:who,blob:new Blob([Uint8Array.from(raw,c=>c.charCodeAt(0))],{type:matched.mimeType||mime}),size:raw.length,updatedAt:Date.now()};
           mediaMemory.set(stableKey,saved);await writeStore('media',saved);void trimPersistentCache();return saved;
         })().finally(()=>mediaLoading.delete(stableKey));mediaLoading.set(stableKey,pending);}
-        try{record=await pending;}catch(error){if(active())toast('Не удалось загрузить вложение: '+error.message,true);return;}
+        try{record=await pending;}catch(error){
+          if(!active())return;
+          const link=download&&message.hasServerMessageRef&&root.ITUS_ATTACHMENT_SAVE.selectedLinkOnMismatch(error,file);
+          if(link)return save({url:link});
+          toast('Не удалось загрузить вложение: '+error.message,true);return;
+        }
       }
       if(!active())return;
+      if(download)return save({blob:record?.blob,url:record?.url||readyLink,ticket:Boolean(record?.url&&!record.direct)});
       const url=(await asUrl(record))||readyLink;if(!active())return;
       if(!url)return toast('1С не передала содержимое или ссылку на файл',true);
       display(url);
@@ -633,6 +647,7 @@
       if(action==='msg-send')await send();
       if(action==='msg-older'){const h=document.querySelector('.msg-history'),oldHeight=h?.scrollHeight||0;counts[selectedKey()]=(counts[selectedKey()]||50)+50;paint();const n=document.querySelector('.msg-history');if(n)n.scrollTop=n.scrollHeight-oldHeight;}
       if(action==='msg-media')await media(Number(button.dataset.mi),Number(button.dataset.fi));
+      if(action==='msg-download')await media(Number(button.dataset.mi),Number(button.dataset.fi),{download:true});
       if(action==='msg-settings')options.settings();
       if(action==='msg-attach'){
         options.sheet('Вложения','Куда: '+current().title,`<div class="grid"><button data-action="msg-photo">Фото и видео</button><button data-action="msg-file">Документ</button></div>`);

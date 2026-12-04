@@ -42,9 +42,12 @@ export function readableNotificationText(value, maxBytes = 2500) {
   return truncateUtf8(output.join('').replace(/[\t \f\v]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n'), maxBytes);
 }
 
+const pushTargetKeys = ['type', 'eventId', 'topicRef', 'topicId', 'orderRef', 'orderId', 'documentRef'];
 export function normalizePushData(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-  return Object.fromEntries(Object.entries(value)
+  const entries = [...pushTargetKeys.filter(key=>Object.hasOwn(value,key)).map(key=>[key,value[key]]),
+    ...Object.entries(value).filter(([key])=>!pushTargetKeys.includes(key))];
+  return Object.fromEntries(entries
     .filter(([key, item]) => /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(key) && item != null)
     .slice(0, 20)
     .map(([key, item]) => [key, truncateUtf8(item, 256)]));
@@ -55,8 +58,7 @@ export function fitPushPayload({ title, body, data }) {
   let safeTitle = readableNotificationText(title || 'I-MAX', 256) || 'I-MAX';
   let safeBody = readableNotificationText(body, 2500);
   const size = () => Buffer.byteLength(JSON.stringify({ notification: { title: safeTitle, body: safeBody }, data: safeData }), 'utf8');
-  const required = new Set(['type', 'eventId', 'topicRef', 'topicId', 'orderRef', 'orderId']);
-  for (const key of Object.keys(safeData).filter(key => !required.has(key))) {
+  for (const key of Object.keys(safeData).filter(key => !pushTargetKeys.includes(key))) {
     if (size() <= FCM_SAFE_PAYLOAD_BYTES) break;
     delete safeData[key];
   }

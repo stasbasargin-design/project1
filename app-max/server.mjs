@@ -243,9 +243,12 @@ function readableNotificationText(value, maxBytes = 2500) {
   for (const node of fragment.childNodes || []) visit(node);
   return truncateUtf8(output.join('').replace(/[\t \f\v]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n'), maxBytes);
 }
+const pushTargetKeys = ['type', 'eventId', 'topicRef', 'topicId', 'orderRef', 'orderId', 'documentRef'];
 function normalizePushData(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-  return Object.fromEntries(Object.entries(value)
+  const entries = [...pushTargetKeys.filter(key=>Object.hasOwn(value,key)).map(key=>[key,value[key]]),
+    ...Object.entries(value).filter(([key])=>!pushTargetKeys.includes(key))];
+  return Object.fromEntries(entries
     .filter(([key, item]) => /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(key) && item != null)
     .slice(0, 20)
     .map(([key, item]) => [key, truncateUtf8(item, 256)]));
@@ -255,8 +258,7 @@ function fitPushPayload({ title, body, data }) {
   let safeTitle = readableNotificationText(title || 'I-MAX', 256) || 'I-MAX';
   let safeBody = readableNotificationText(body, 2500);
   const size = () => Buffer.byteLength(JSON.stringify({ notification: { title: safeTitle, body: safeBody }, data: safeData }), 'utf8');
-  const required = new Set(['type', 'eventId', 'topicRef', 'topicId', 'orderRef', 'orderId']);
-  for (const key of Object.keys(safeData).filter(key => !required.has(key))) {
+  for (const key of Object.keys(safeData).filter(key => !pushTargetKeys.includes(key))) {
     if (size() <= FCM_SAFE_PAYLOAD_BYTES) break;
     delete safeData[key];
   }
@@ -346,7 +348,7 @@ async function sendInternalWebPush(req, res) {
   catch { json(res, 400, { success: false, error: { code: 'BAD_JSON' } }); return; }
   if (!payload || typeof payload !== 'object' || !asText(payload.body)) { json(res, 400, { success: false, error: { code: 'VALIDATION_ERROR' } }); return; }
   const { title, body, data } = fitPushPayload(payload);
-  const target = Object.fromEntries(['type', 'eventId', 'topicRef', 'topicId', 'orderRef', 'orderId'].filter(key => data[key]).map(key => [key, data[key]]));
+  const target = Object.fromEntries(pushTargetKeys.filter(key => data[key]).map(key => [key, data[key]]));
   try {
     if(!Array.isArray(payload.subscriptions)||!payload.subscriptions.length||payload.subscriptions.length>50)throw Object.assign(Error('INVALID_SUBSCRIPTIONS'),{status:400});
     try{for(const subscription of payload.subscriptions)validateSubscription(subscription,process.env.WEB_PUSH_ALLOWED_HOSTS);}catch{throw Object.assign(Error('INVALID_SUBSCRIPTION'),{status:400});}

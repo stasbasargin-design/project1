@@ -3,6 +3,7 @@ import {createECDH, randomBytes} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import {once} from 'node:events';
 import vm from 'node:vm';
 import webpush from 'web-push';
 import {deliverWebPush, validateSubscription} from '../web-push.mjs';
@@ -37,8 +38,10 @@ for (const status of [429,503,401]) {
 }
 
 // Exercise public config, internal auth, and unchanged Android endpoint over HTTP.
-const child = spawn(process.execPath,[fileURLToPath(new URL('../server.mjs',import.meta.url))], {
-  env:{...process.env,...env,PORT:'18096',APP_BASE_PATH:'/p/max-service',PUSH_INTERNAL_TOKEN:'offline-only',GOOGLE_APPLICATION_CREDENTIALS:''},stdio:['ignore','pipe','pipe']
+const offlineProvider = `import webpush from ${JSON.stringify(import.meta.resolve('web-push'))};
+  webpush.sendNotification=async (_,payload)=>process.send(JSON.parse(payload));`;
+const child = spawn(process.execPath,['--import','data:text/javascript,'+encodeURIComponent(offlineProvider),fileURLToPath(new URL('../server.mjs',import.meta.url))], {
+  env:{...process.env,...env,PORT:'18096',APP_BASE_PATH:'/p/max-service',PUSH_INTERNAL_TOKEN:'offline-only',GOOGLE_APPLICATION_CREDENTIALS:''},stdio:['ignore','pipe','pipe','ipc']
 });
 try {
   await new Promise((resolve,reject)=>{
@@ -58,6 +61,11 @@ try {
   assert.equal((await response.json()).display,'standalone');
   response=await fetch(base+'/api/push/web/dispatch',{method:'POST',body:'{}'}); assert.equal(response.status,401);
   const post=body=>({method:'POST',headers:{Authorization:'Bearer offline-only','Content-Type':'application/json'},body:JSON.stringify(body)});
+  const delivered=once(child,'message',{signal:AbortSignal.timeout(6000)});
+  const refs={type:'defect_complete',eventId:'completed',orderRef:'order',documentRef:'doc'};
+  response=await fetch(base+'/api/push/web/dispatch',post({body:'Sheet ready',subscriptions:[subscription],data:refs}));
+  assert.equal((await response.json()).data.sent,1);
+  assert.deepEqual((await delivered)[0].data,refs);
   response=await fetch(base+'/api/push/web/dispatch',post({body:'test',subscriptions:[{...subscription,endpoint:'https://127.0.0.1/test'}]})); assert.equal(response.status,400);
   response=await fetch(base+'/api/push/dispatch',post({tokens:['offline'],body:'Android'}));
   assert.equal(response.status,503); assert.equal((await response.json()).error.code,'FIREBASE_NOT_CONFIGURED');
@@ -80,6 +88,9 @@ handlers.notificationclick({notification:{close(){},data:notifications[0].option
 assert.equal(new URL(opened[0]).origin,'https://example.com');
 handlers.notificationclick({notification:{close(){},data:{url:'https://evil.test/'}},waitUntil:p=>pending=p}); await pending;
 assert.equal(opened[1],scope);
+handlers.push({data:{json:()=>({data:{type:'defect_complete',orderRef:'order',documentRef:'doc'}})},waitUntil:p=>pending=p});await pending;
+handlers.notificationclick({notification:{close(){},data:notifications.at(-1).options.data},waitUntil:p=>pending=p});await pending;
+assert.equal(new URL(opened.at(-1)).searchParams.get('documentRef'),'doc');
 
 // Permission is requested in the click's synchronous turn, before any await/network.
 const order=[];

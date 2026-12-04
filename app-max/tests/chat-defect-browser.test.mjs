@@ -1,23 +1,40 @@
 import assert from 'node:assert/strict';
-import {readFileSync,writeFileSync,existsSync,mkdirSync} from 'node:fs';
+import {readFileSync,writeFileSync,existsSync,mkdirSync,mkdtempSync,statSync,unlinkSync} from 'node:fs';
+import {rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
 import {createServer} from 'node:http';
 import {startTestBrowser} from './fixtures/headless-browser.mjs';
 import {join,resolve,extname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url)),calls=[],held=[];
 const image='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6Z1sAAAAASUVORK5CYII=';
+const largeVideo=Buffer.alloc(10*1024*1024+1,19),downloadFolder=mkdtempSync(join(tmpdir(),'imax-saved-'));
+const documentFile={fileRef:'document-ref',fileName:'Заказ.pdf',mimeType:'application/pdf',contentBase64:'JVBERg=='};
+const linkedFile={fileRef:'url-only',fileName:'Ссылка.pdf',mimeType:'application/pdf',downloadUrl:'/legacy-original'};
+const deniedFile={...linkedFile,fileRef:'denied-link',fileName:'Закрытый.pdf',downloadUrl:'/denied-original'};
+let deniedReads=0;
 const entries=Array.from({length:36},(_,i)=>({entryRef:'entry-'+i,type:'text',text:'Synthetic defect '+i,verified:false}));
 entries.splice(1,0,{entryRef:'photo-entry',type:'photo',text:'',file:{fileRef:'photo-ref',fileName:'original.png',mimeType:'image/png',sizeBytes:Buffer.from(image,'base64').length}});
 entries.splice(2,0,{entryRef:'video-entry',type:'video',file:{fileRef:'video-ref',fileName:'sample.mp4',mimeType:'video/mp4',contentBase64:'AAAA',sizeBytes:3}});
+entries.push({entryRef:'linked-entry',type:'file',file:linkedFile},{entryRef:'denied-entry',type:'file',file:deniedFile},
+  {entryRef:'large-entry',type:'video',file:{fileRef:'large-video',fileName:'Дефект.mp4',mimeType:'video/mp4',sizeBytes:largeVideo.length}},
+  {entryRef:'document-entry',type:'file',file:documentFile});
 const order={orderRef:'order-one',orderNumber:'Synthetic order',defectDocumentRef:'defect-one'};
 const history=Array.from({length:55},(_,i)=>({messageRef:'message-'+i,text:'Synthetic history line '+i,authorName:'Synthetic author',createdAt:'2026-11-13T08:'+String(i).padStart(2,'0')+':00Z'}));
+history[15].attachments=[documentFile,{fileRef:'chat-photo',fileName:'Фото.png',mimeType:'image/png',contentBase64:image},{fileRef:'large-video',fileName:'Видео.mp4',mimeType:'video/mp4',sizeBytes:largeVideo.length},linkedFile,deniedFile];
 const staffHistory=history.map(x=>({...x})),reactionResponses=[],historyResponses=[];let muted=[],latestClient='client-one',holdHistory=false;
 const server=createServer(async(req,res)=>{
   const path=new URL(req.url,'http://synthetic.invalid').pathname;
+  if(path==='/legacy-original'){res.writeHead(200,{'Content-Type':'application/pdf'}).end('%PDF-link');return;}
+  if(path==='/denied-original'){deniedReads++;res.end('forbidden');return;}
+  if(path==='/api/media/download/'+'c'.repeat(48)){res.writeHead(200,{'Content-Type':'video/mp4','Content-Length':largeVideo.length});res.end(largeVideo);return;}
   if(path==='/api/media/download/'+'b'.repeat(48)){res.setHeader('Content-Type','image/png');res.end(Buffer.from(image,'base64'));return;}
   if(path.includes('/api/')){
     let raw='';for await(const chunk of req)raw+=chunk;let body={};try{body=JSON.parse(raw||'{}');}catch{}
     calls.push({path,body});let data={};
+    if(path.endsWith('/media/attachment')&&req.headers['x-itus-device']!=='a'.repeat(64)){
+      res.writeHead(401,{'Content-Type':'application/json'}).end(JSON.stringify({success:false,error:{message:'Missing synthetic device session'}}));return;
+    }
     if(path.endsWith('/environments/config'))data={test:true,production:true,isolatedPush:true};
     else if(path.endsWith('/push/web/config')||path.endsWith('/push/installation'))data={enabled:false};
     else if(path.endsWith('/auth/max'))data={user:{name:'Synthetic employee',roleName:'admin'},availableTabs:['orders','mp','executor','tech','clients','chat'],chatCapabilities:{internal:{replies:true,reactions:true,reactionEncoding:'code-v1'},clients:{replies:true,reactions:true}}};
@@ -32,7 +49,13 @@ const server=createServer(async(req,res)=>{
     }
     else if(path.endsWith('/contacts/list'))data={contacts:[]};
     else if(path.endsWith('/media/session'))data={token:'a'.repeat(64),expires:Date.now()+3600000};
-    else if(path.endsWith('/media/attachment'))data={ticket:'b'.repeat(48)};
+    else if(path.endsWith('/media/attachment')){
+      if(body.envelope.attachmentRef==='url-only'||body.envelope.attachmentRef==='denied-link'){
+        const denied=body.envelope.attachmentRef==='denied-link';
+        res.writeHead(denied?403:502,{'Content-Type':'application/json'}).end(JSON.stringify({success:false,error:{code:denied?'FORBIDDEN':'MEDIA_FILE_MISMATCH',message:denied?'Forbidden synthetic file':'URL-only synthetic file'}}));return;
+      }
+      data={ticket:(body.envelope.attachmentRef==='large-video'?'c':'b').repeat(48)};
+    }
     else if(path.endsWith('/notifications/poll'))data={events:[],unreadCount:0};
     else if(path.endsWith('/push/chat-preferences')){
       if(req.method==='POST'){muted=muted.filter(x=>x.source!==body.source||x.ref!==body.ref);if(body.muted)muted.push({source:body.source,ref:body.ref});}
@@ -88,10 +111,26 @@ try{
   const menu=async ref=>{await gesture('.msg-bubble[data-message-ref="'+ref+'"]');try{await wait('document.querySelector("#messageActionsDialog[open]")');}catch(error){console.error('Gesture trace',JSON.stringify(await evaluate('({events:__gestureTrace,header:document.querySelector(".msg-conversation-head")?.textContent,busy:document.querySelector("[data-action=msg-refresh-messages]")?.disabled})')));throw error;}};
   const reaction=async ref=>{await menu(ref);await click('[data-message-choice="reaction"]');await wait('document.querySelector(".message-actions-emojis")');await click('[data-message-choice="👍"]');};
   const settle=()=>evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
+  async function checkDownload(selector,name,expected){
+    const path=join(downloadFolder,name);
+    assert.equal(await evaluate('Boolean(document.querySelector('+JSON.stringify(selector)+'))'),true,'Download action for '+name);
+    await click(selector);
+    for(let n=0;n<400&&statSync(path,{throwIfNoEntry:false})?.size!==expected.length;n++)await new Promise(r=>setTimeout(r,25));
+    assert.deepEqual(readFileSync(path),expected,name);
+    unlinkSync(path);
+  }
+  async function checkDeniedDownload(selector){
+    const attempts=()=>calls.filter(x=>x.path.endsWith('/media/attachment')&&x.body.envelope?.attachmentRef===deniedFile.fileRef).length;
+    const before=attempts();
+    await click(selector);
+    await wait('!document.querySelector('+JSON.stringify(selector)+').disabled && document.getElementById("toast").textContent.includes("Forbidden synthetic file")');
+    assert.equal(attempts(),before+1);assert.equal(deniedReads,0);assert.equal(existsSync(join(downloadFolder,deniedFile.fileName)),false);
+  }
   const draft=async value=>{await evaluate('(()=>{const t=document.getElementById("msgDraft");t.value='+JSON.stringify(value)+';t.dispatchEvent(new Event("input",{bubbles:true}));})()');await settle();return evaluate('document.getElementById("msgDraft").getBoundingClientRect().height');};
   const queue=()=>evaluate("new Promise((resolve,reject)=>{const r=indexedDB.open('itus-operation-queue');r.onsuccess=()=>{const db=r.result,q=db.transaction('operations','readonly').objectStore('operations').getAll();q.onsuccess=()=>{resolve(q.result.map(x=>({id:x.id,requestId:x.requestId,body:x.body,scope:x.scope,method:x.method})));db.close()};q.onerror=()=>reject(q.error)}})");
   const screenshot=async name=>{if(process.env.CHAT_DEFECT_ARTIFACT_DIR){mkdirSync(process.env.CHAT_DEFECT_ARTIFACT_DIR,{recursive:true});writeFileSync(join(process.env.CHAT_DEFECT_ARTIFACT_DIR,name+'.png'),Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'));}};
   await send('Page.enable');await send('Emulation.setDeviceMetricsOverride',{width:393,height:852,deviceScaleFactor:1,mobile:true});
+  await send('Page.setDownloadBehavior',{behavior:'allow',downloadPath:downloadFolder});
   await send('Page.addScriptToEvaluateOnNewDocument',{source:`window.__ITUS_API_BASE__=location.origin+'/api/1c';localStorage.setItem('itus.environment:'+location.origin,'test');
     // Observe real action completion without substituting its implementation.
     Object.defineProperty(window,'ITUS_MESSENGER',{configurable:true,set(api){const create=api.create;api.create=function(options){const client=create(options),handle=client.handle;client.handle=(...args)=>{const promise=handle(...args);window.__lastMessageAction={action:args[0],promise};return promise;};return client;};Object.defineProperty(window,'ITUS_MESSENGER',{value:api,writable:true,configurable:true});}});`});
@@ -104,6 +143,20 @@ try{
     if(source==='clients')assert.equal(await evaluate('document.querySelector("[data-action=msg-open]").dataset.ref'),'client-one','a new client without messages remains below an existing conversation');
     await click('[data-action="msg-open"]');await wait('document.querySelector("#msgDraft")');await wait('document.querySelectorAll(".msg-bubble").length>10');
     assert.equal(await evaluate('document.querySelector("[data-action=msg-refresh-messages]").disabled'),false,source+' refresh is enabled after opening');
+    await draft('Сохранить черновик');
+    const chatScroll=await evaluate('document.querySelector(".msg-history").scrollTop=150');
+    for(const [index,name,bytes] of [[0,'Заказ.pdf',Buffer.from('%PDF')],[1,'Фото.png',Buffer.from(image,'base64')],[2,'Видео.mp4',largeVideo]]){
+      await checkDownload('[data-message-ref="message-15"] [data-action="msg-download"][data-fi="'+index+'"]',name,bytes);
+      assert.equal(await evaluate('document.getElementById("msgDraft").value'),'Сохранить черновик');
+      assert.equal(await evaluate('document.querySelector(".msg-history").scrollTop'),chatScroll);
+    }
+    const ticket=calls.filter(x=>x.path.endsWith('/media/attachment')).at(-1).body;
+    assert.equal(ticket.route,(source==='clients'?'/clients':'/internal-chat')+'/messages/list');
+    assert.equal(ticket.envelope[source==='clients'?'topicRef':'groupRef'],source==='clients'?'client-one':'staff-one');
+    assert.equal(ticket.envelope.messageRef,'message-15');assert.equal(ticket.envelope.attachmentRef,'large-video');
+    assert.equal(ticket.expectedBytes,largeVideo.length);await draft('');
+    await checkDownload('[data-message-ref="message-15"] [data-action="msg-download"][data-fi="3"]',linkedFile.fileName,Buffer.from('%PDF-link'));
+    await checkDeniedDownload('[data-message-ref="message-15"] [data-action="msg-download"][data-fi="4"]');
     // Hold the real browser request to cover busy, duplicate click, success,
     // failure and retry. Completing a partial history render must not replace
     // the composer or lose text typed while the request is in flight.
@@ -234,8 +287,17 @@ try{
     }
     await evaluate('window.__historyNode=document.querySelector(".defect-history");document.getElementById("defectText").value="Unsent defect draft";document.getElementById("sheetBody").scrollTop=140;window.__sheetTop=document.getElementById("sheetBody").scrollTop');
     const before=calls.filter(x=>x.path.endsWith('/defects/start')).length;
+    await checkDownload('[data-action="defect-download"][data-index="'+(entries.length-1)+'"]','Заказ.pdf',Buffer.from('%PDF'));
+    await checkDownload('[data-action="defect-download"][data-index="'+(entries.length-2)+'"]','Дефект.mp4',largeVideo);
+    const defectTicket=calls.filter(x=>x.path.endsWith('/media/attachment')).at(-1).body;
+    assert.equal(defectTicket.route,'/defects/start');assert.equal(defectTicket.expectedBytes,largeVideo.length);
+    assert.equal(defectTicket.envelope.documentRef,'defect-one');assert.equal(defectTicket.envelope.entryRef,'large-entry');
+    assert.equal(defectTicket.envelope.attachmentRef,'large-video');assert.equal(defectTicket.envelope.orderRef,'order-one');
+    await checkDownload('[data-action="defect-download"][data-index="'+(entries.length-4)+'"]',linkedFile.fileName,Buffer.from('%PDF-link'));
+    await checkDeniedDownload('[data-action="defect-download"][data-index="'+(entries.length-3)+'"]');
     for(const index of [1,2]){
       await click('[data-action="defect-media"][data-index="'+index+'"]');await wait('document.querySelector("#documentMediaViewer[open]")');
+      await checkDownload('#documentMediaViewer[open] [data-document-download]',index===1?'original.png':'sample.mp4',index===1?Buffer.from(image,'base64'):Buffer.from([0,0,0]));
       if(index===1)await click('#documentMediaViewer button');else assert.equal(await evaluate('ITUS_BACK()'),true);
       await settle();assert.equal(await evaluate('__historyNode===document.querySelector(".defect-history")'),true);
       assert.equal(await evaluate('document.getElementById("defectText").value'),'Unsent defect draft');
@@ -283,11 +345,37 @@ try{
   assert.equal(await evaluate('__enqueued.length'),0);const ids=await evaluate('__forwardIds.slice()');
   await click('#defectForwardDialog[open] [data-forward-action="send"]');await wait('__enqueued.length===1');const forwarded=await evaluate('__enqueued[0]');assert.equal(forwarded.length,2);assert.equal(forwarded[0].clientMessageId,ids[0]);assert.equal(forwarded[0].requestId,ids[1]);assert.equal(forwarded[1].file.clientFileId,ids[2]);
   await evaluate('__testForward.toggle(0,true);__testForward.open();__fakeContext={...__fakeContext,session:{scope:"test|another",generation:2}}');await click('#defectForwardDialog[open] [data-forward-action="topics"]');await wait('document.querySelector("#defectForwardDialog[open] [role=alert]")');assert.equal(await evaluate('__enqueued.length'),1);await evaluate('__testForward.close()');
-  console.log('Chat/defect browser: staff/client refresh busy/success/error/retry restores the button, blocks duplicate requests and preserves composer/caret; both composers grow/shrink; media retains document in MP/executor/tech; explicit client forwarding preserves bytes, IDs and owner isolation.');
+  const nativeResults=await evaluate(`(async()=>{
+    const capacitor=window.Capacitor,route=window.ITUS_SERVER_ROUTE,originalFetch=window.fetch;
+    const calls=[];let failure='',reads=0,active=true;
+    const ticket='https://ea-itus.ru/p/max-service/api/media/download/'+'d'.repeat(48);
+    window.Capacitor={getPlatform:()=>'android',Plugins:{AttachmentSave:{async save(options){calls.push(options);if(failure)throw Object.assign(Error(failure),{code:failure});}}}};
+    window.ITUS_SERVER_ROUTE={resolve:url=>url.replace('ea-itus.ru/p/max-service','i-max.eazia.ru')};
+    window.fetch=()=>{reads++;throw Error('Binary ticket must stream on Android');};
+    try {
+      await ITUS_ATTACHMENT_SAVE.save({fileName:'Видео.mp4',mimeType:'video/mp4',ticket:true,url:ticket});
+      await ITUS_ATTACHMENT_SAVE.save({fileName:'Заказ.pdf',mimeType:'application/pdf',base64:'data:application/pdf;base64,JVBERg=='});
+      await ITUS_ATTACHMENT_SAVE.save({fileName:'Фото.png',blob:new Blob([Uint8Array.of(1,2,3)],{type:'image/png'})});
+      failure='SAVE_CANCELLED';await ITUS_ATTACHMENT_SAVE.save({fileName:'Отмена',base64:'YQ=='});
+      failure='SAVE_FAILED';let code;try{await ITUS_ATTACHMENT_SAVE.save({base64:'YQ=='});}catch(error){code=error.code;}
+      failure='';await ITUS_ATTACHMENT_SAVE.save({url:ticket,ticket:true},()=>false);
+      window.fetch=async()=>{reads++;return {ok:true,blob:async()=>{active=false;return new Blob(['private']);}};};
+      await ITUS_ATTACHMENT_SAVE.save({url:location.origin+'/direct'},()=>active);
+      return {calls,code,reads};
+    } finally {window.Capacitor=capacitor;window.ITUS_SERVER_ROUTE=route;window.fetch=originalFetch;}
+  })()`);
+  assert.equal(nativeResults.reads,1);assert.equal(nativeResults.code,'SAVE_FAILED');assert.equal(nativeResults.calls.length,5,'cancellation, failures and changed sessions do not start extra saves');
+  assert.deepEqual(nativeResults.calls.slice(0,3),[
+    {url:'https://i-max.eazia.ru/api/media/download/'+'d'.repeat(48),fileName:'Видео.mp4',mimeType:'video/mp4'},
+    {base64:'JVBERg==',fileName:'Заказ.pdf',mimeType:'application/pdf'},
+    {base64:'AQID',fileName:'Фото.png',mimeType:'image/png'}
+  ]);
+  console.log('Chat/defect browser: real PDF/photo/video downloads, authenticated large tickets and unchanged drafts/scroll in both chats and all three defect roles; native save contract, cancellation, failure and owner guards passed. Refresh, reactions, forwarding and author isolation passed.');
 }catch(error){console.error('Synthetic browser failure:',error.message,browser.diagnostics.slice(-1800));throw error;
 }finally{
   for(const response of held)response.destroy();
   for(const response of [...reactionResponses,...historyResponses])response.res.destroy();
   server.closeAllConnections();server.close();
   await browser.close();
+  await rm(downloadFolder,{recursive:true,force:true});
 }

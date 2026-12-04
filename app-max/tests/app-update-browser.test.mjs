@@ -1,5 +1,5 @@
-import assert from 'node:assert/strict';import {readFileSync,existsSync,mkdtempSync,rmSync,writeFileSync,mkdirSync} from 'node:fs';
-import {createServer} from 'node:http';import {spawn} from 'node:child_process';import {join,resolve,extname} from 'node:path';import {tmpdir} from 'node:os';import {fileURLToPath} from 'node:url';
+import assert from 'node:assert/strict';import {readFileSync,existsSync,writeFileSync,mkdirSync} from 'node:fs';
+import {createServer} from 'node:http';import {startTestBrowser} from './fixtures/headless-browser.mjs';import {join,resolve,extname} from 'node:path';import {fileURLToPath} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url)),calls=[],held=[];
 const server=createServer(async(req,res)=>{
   const path=new URL(req.url,'http://local.test').pathname;
@@ -23,11 +23,9 @@ const server=createServer(async(req,res)=>{
   res.setHeader('Content-Type',({'.html':'text/html; charset=utf-8','.css':'text/css','.js':'text/javascript','.svg':'image/svg+xml','.png':'image/png'}[extname(file)]||'text/plain'));
   const content=readFileSync(file);res.end(file.endsWith(join('assets','app.js'))?content.toString().replace('  if (state.userId) initialize();',"  window.__updatePush=data=>openPushTarget(data);window.__updateGate=()=>({busy:state.busy,queueResume:Boolean(queueResumeJob),requests:sessionRequests.size,pendingActions:[...pendingActions],operations:state.queuedOperations,overlay:$('overlay').className});\n  if (state.userId) initialize();"):content);
 });await new Promise(r=>server.listen(0,'127.0.0.1',r));
-const browser=[process.env.CHROME_PATH,'/usr/bin/google-chrome','/usr/bin/chromium','C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'].filter(Boolean).find(existsSync);assert.ok(browser);
-const profile=mkdtempSync(join(tmpdir(),'imax-update-browser-')),child=spawn(browser,['--headless=new','--disable-gpu','--no-first-run','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{windowsHide:true,stdio:['ignore','ignore','pipe']});let socket,stderr='';child.stderr.on('data',b=>stderr+=b);
+const browser=startTestBrowser('imax-app-update-');
 try{
-  const portFile=join(profile,'DevToolsActivePort');for(let n=0;n<200&&!existsSync(portFile);n++)await new Promise(r=>setTimeout(r,50));assert.ok(existsSync(portFile),stderr);
-  const port=readFileSync(portFile,'utf8').split('\n')[0],pages=await(await fetch('http://127.0.0.1:'+port+'/json/list')).json();socket=new WebSocket(pages.find(p=>p.type==='page').webSocketDebuggerUrl);await new Promise((r,j)=>{socket.onopen=r;socket.onerror=j;});
+  const socket=await browser.connect();
   let sequence=0;const waiting=new Map();socket.onmessage=e=>{const m=JSON.parse(e.data),w=waiting.get(m.id);if(!w)return;waiting.delete(m.id);clearTimeout(w.timer);m.error?w.reject(Error(JSON.stringify(m.error))):w.resolve(m.result);};
   const send=(method,params={})=>new Promise((resolve,reject)=>{const id=++sequence,timer=setTimeout(()=>reject(Error('Browser timeout '+method)),15000);waiting.set(id,{resolve,reject,timer});socket.send(JSON.stringify({id,method,params}));});
   const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
@@ -76,5 +74,9 @@ try{
   assert.equal(await evaluate('__updates.installs'),2,'damaged download cannot launch installer');
   await evaluate('__isolatedUpdater.destroy()');
   console.log('Update browser journey: automatic/manual checks, safe release notes, progress, background UI, duplicate click, intact queue/draft, install permission and no 1C replay passed.');
-  await send('Browser.close');socket.close();
-}finally{socket?.close();child.kill();for(const response of held)response.destroy();server.closeAllConnections();server.close();try{rmSync(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100});}catch{}}
+}finally{
+  for(const response of held)response.destroy();
+  server.closeAllConnections();
+  server.close();
+  await browser.close();
+}

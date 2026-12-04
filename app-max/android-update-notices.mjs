@@ -23,7 +23,7 @@ function eligible(record,environment,targetPackage,release){
   // Previously registered APKs supplied only a version. Both packages shipped
   // as 2.9.10. FCM enforces restrictedPackageName for these ambiguous tokens.
   if(installed.version==='2.9.10')return true;
-  if(installed.version==='3.0.0'||installed.version==='3.0.1')return targetPackage===mobilePackage;
+  if(['3.0.0','3.0.1','3.0.2'].includes(installed.version))return targetPackage===mobilePackage;
   return targetPackage===legacyPackage && olderAndroidVersion(installed.version,'3.0.0');
 }
 

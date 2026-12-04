@@ -17,6 +17,13 @@ assert.equal(formatted.data.eventId, 'event-1');
 assert.ok(Buffer.byteLength(JSON.stringify({notification:{title:formatted.title,body:formatted.body},data:formatted.data}), 'utf8') <= FCM_SAFE_PAYLOAD_BYTES);
 
 const unicode = fitPushPayload({title:'I-MAX',body:'🙂'.repeat(3000),data:{type:'new_messages',eventId:'unicode'}});
+const noisyData=Object.fromEntries(Array.from({length:20},(_,i)=>['extra'+i,'x'.repeat(256)]));
+const completed=fitPushPayload({title:'t'.repeat(256),body:'b'.repeat(2500),data:{
+  ...noisyData,type:'defect_complete',eventId:'id',orderRef:'order',documentRef:'doc'
+}});
+assert.equal(completed.data.documentRef,'doc');
+assert.equal(completed.data.orderRef,'order');
+assert.equal(completed.data.type,'defect_complete');
 assert.ok(Buffer.byteLength(JSON.stringify({notification:{title:unicode.title,body:unicode.body},data:unicode.data}), 'utf8') <= FCM_SAFE_PAYLOAD_BYTES);
 assert.equal(/[\uD800-\uDBFF]$/.test(unicode.body), false);
 console.log('Push formatting: HTML-to-text, entity decoding and FCM size guard OK.');

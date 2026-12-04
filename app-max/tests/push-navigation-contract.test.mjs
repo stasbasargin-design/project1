@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import './defect-push-navigation.test.mjs';
 
 const app = readFileSync(new URL('../assets/app.js', import.meta.url), 'utf8');
 const bridge = readFileSync(new URL('../assets/native-push.js', import.meta.url), 'utf8');

@@ -104,5 +104,11 @@ try{
  updates.length=0;
  await notices({...mobileRelease,version:'3.0.1',versionCode:3001}).run();
  assert.ok(!updates.some(x=>x.token===pilot.token),'the first regular check preserves existing 3.0.1 pilot claims');
+ updates.length=0;
+ const release303={...mobileRelease,version:'3.0.3',versionCode:3003};
+ await notices(release303).run();
+ await notices(release303).run();
+ assert.equal(updates.filter(x=>x.token==='token-mobile302').length,1,'3.0.2 is eligible exactly once');
+ assert.ok(!updates.some(x=>['token-mobile303','token-mobileTest','token-declaredLegacy'].includes(x.token)));
  console.log('APK release Push: only older confirmed Android registrations, equal/newer/unknown/web/paused skipped, durable concurrent deduplication, token rotation, lost FCM reply, environment switch and APK hash gate passed.');
-}finally{await rm(directory,{recursive:true,force:true});}
+}finally{await rm(directory,{recursive:true,force:true,maxRetries:4,retryDelay:100});}

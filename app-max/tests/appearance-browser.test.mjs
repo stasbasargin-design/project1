@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict';
-import {readFileSync,writeFileSync,existsSync,mkdirSync,mkdtempSync,rmSync} from 'node:fs';
+import {readFileSync,writeFileSync,existsSync,mkdirSync} from 'node:fs';
 import {createServer} from 'node:http';
-import {spawn} from 'node:child_process';
+import {startTestBrowser} from './fixtures/headless-browser.mjs';
 import {join,extname,resolve} from 'node:path';
-import {tmpdir} from 'node:os';
+
 import {fileURLToPath} from 'node:url';
 
-const browser=[process.env.CHROME_PATH,'/usr/bin/google-chrome','/usr/bin/chromium','/usr/bin/chromium-browser','C:/Program Files/Google/Chrome/Application/chrome.exe','C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'].filter(Boolean).find(existsSync);
-if(!browser)throw new Error('Layout browser test requires Chrome/Chromium/Edge; set CHROME_PATH.');
 const root=fileURLToPath(new URL('../',import.meta.url));
 let html=readFileSync(join(root,'index.html'),'utf8').replace('<script src="./config/itus.config.js">','<script src="./assets/preview-fixtures.js"></script><script src="./config/itus.config.js">').replace('<script src="./assets/app.js">','<script>if(location.search.includes("loading-test")){const original=window.fetch;window.fetch=(url,options)=>String(url).endsWith("/auth/max")?new Promise(resolve=>{window.releaseLogin=()=>original(url,options).then(resolve);}):original(url,options);}</script><script src="./assets/app.js">');
 html=html.replace('<script src="./config/itus.config.js">','<script>const OriginalDate=Date;window.__uiNow=null;window.Date=class extends OriginalDate{constructor(...a){super(...(a.length?a:[window.__uiNow??OriginalDate.now()]));}static now(){return window.__uiNow??OriginalDate.now();}};</script><script src="./config/itus.config.js">');
@@ -22,19 +20,9 @@ const server=createServer((req,res)=>{
   res.end(file?readFileSync(file):html);
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
-const profile=mkdtempSync(join(tmpdir(),'imax-layout-'));
-const child=spawn(browser,['--headless=new','--disable-gpu','--disable-gpu-compositing','--no-first-run','--remote-debugging-port=0',`--user-data-dir=${profile}`,'about:blank'],{windowsHide:true,stdio:['ignore','ignore','pipe']});
-let stderr='',socket;
-child.stderr.on('data',c=>stderr+=c.toString());
+const browser=startTestBrowser('imax-appearance-');
 try{
-  const portFile=join(profile,'DevToolsActivePort');
-  for(let n=0;n<200&&!existsSync(portFile);n++){if(child.exitCode!==null)throw new Error('Headless browser exited: '+stderr);await new Promise(r=>setTimeout(r,50));}
-  assert.ok(existsSync(portFile),'headless browser did not start');
-  const debugPort=readFileSync(portFile,'utf8').split('\n')[0];
-  const pages=await(await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json();
-  const page=pages.find(p=>p.type==='page');assert.ok(page,'browser page missing');
-  socket=new WebSocket(page.webSocketDebuggerUrl);
-  await new Promise((r,j)=>{socket.onopen=r;socket.onerror=j;});
+  const socket=await browser.connect();
   let sequence=0;const waiting=new Map(),loaded=new Set();
   socket.onmessage=e=>{const m=JSON.parse(e.data);if(m.method==='Page.lifecycleEvent'&&m.params.name==='load')loaded.add(m.params.loaderId);if(m.id){const w=waiting.get(m.id);if(!w)return;waiting.delete(m.id);clearTimeout(w.timer);m.error?w.reject(new Error(JSON.stringify(m.error))):w.resolve(m.result);}};
   const send=(method,params={})=>new Promise((resolve,reject)=>{const id=++sequence;const timer=setTimeout(()=>{waiting.delete(id);reject(new Error('CDP timeout: '+method));},10000);waiting.set(id,{resolve,reject,timer});socket.send(JSON.stringify({id,method,params}));});
@@ -103,8 +91,7 @@ try{
   await waitFor('.defect-history .entry:nth-child(2)');
   assert.match(await evaluate(`document.querySelector('.defect-history').textContent`),/Учебная запись о дефекте/);
   console.log('Appearance browser: holiday boundaries/off switch, light/dark settings at 320–1200px, preserved role actions, visible message menu, read-only reason refresh OK.');
-  await send('Browser.close');socket.close();
 }finally{
-  socket?.close();child.kill();server.close();
-  try{rmSync(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100});}catch{}
+  server.close();
+  await browser.close();
 }

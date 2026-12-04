@@ -25,7 +25,7 @@
     maxDocumentBytes: Number(window.ITUS_CONFIG?.MAX_DOCUMENT_UPLOAD_BYTES ?? 0),
     enforceTabs: window.ITUS_CONFIG?.ENFORCE_SERVER_TABS === true,
     pingFallback: window.ITUS_CONFIG?.PING_FALLBACK_TO_AUTH !== false,
-    version: 'i-max-3.0.2'
+    version: 'i-max-3.0.3'
   };
   let buildCommit = '';
   async function loadBuildInfo() {
@@ -119,7 +119,7 @@
     'start-quality', 'request-quality', 'complete-quality', 'service-history', 'open-defect-chat', 'send-defect-text', 'complete-defect-sheet',
     'load-client-topics', 'select-client-topic', 'refresh-client-messages', 'send-client-message',
     'load-chat-groups', 'select-chat-topic', 'refresh-chat-messages', 'send-chat-message',
-    'msg-new-chat', 'msg-source', 'msg-section', 'msg-open', 'msg-refresh', 'msg-refresh-messages', 'msg-send', 'msg-media', 'msg-poll-send', 'msg-poll-vote', 'msg-outbox-show', 'msg-outbox-report', 'msg-outbox-retry'
+    'msg-new-chat', 'msg-source', 'msg-section', 'msg-open', 'msg-refresh', 'msg-refresh-messages', 'msg-send', 'msg-media', 'msg-download', 'defect-download', 'msg-poll-send', 'msg-poll-vote', 'msg-outbox-show', 'msg-outbox-report', 'msg-outbox-retry'
   ]);
   let mediaPicker = null;
   let orderSelectionRevision=0,orderLoadingRef='';
@@ -147,7 +147,7 @@
     attachment:async(route,payload,size)=>{
       const session=sessionSnapshot(),media=mediaClient(session);
       if(!media)return null;
-      try{await media.connect();}catch(error){if(size>10*1024*1024||error.queuePaused)throw error;return null;}
+      try{await media.connect();}catch(error){if(size>10*1024*1024||error.queuePaused||error.status===401||error.status===403)throw error;return null;}
       return media.attachment(route,{...authPayload(),max:maxContext(),miniApp:'ITUS',version:CONFIG.version,...payload,requestId:requestId(),timestamp:nowIso()},size);
     },
     outbox: {
@@ -603,7 +603,7 @@
       startPolling();
       void startNativePush();
       void syncExistingWebPush();
-      if(!readOnlyRecovery)await applyPendingPushTarget();
+      if (!readOnlyRecovery || pendingPushTarget?.type === 'defect_complete') await applyPendingPushTarget();
     } catch (error) {
       if (sessionCurrent(session)) {if(!error.diagnostic)window.ITUS_DIAGNOSTICS_CLIENT?.appFailure(error,'initialize');state.error = `Не удалось подключиться к 1С: ${error.message}`;}
     } finally {
@@ -645,13 +645,16 @@
     if (notify) toast('Список заказ-нарядов обновлён');
   }
 
+  async function readOrder(orderRef, session) {
+    const response = await call1C('/orders/get', {orderRef,orderId:orderRef}, {silent:true,session});
+    return API.mapOrder(response.order || response.data?.order || response.data || response);
+  }
+
   async function loadSingleOrder(orderRef, {select = true} = {}) {
     const selection=select?++orderSelectionRevision:null;
     if(select){orderLoadingRef=String(orderRef);const known=state.orders.find(item=>String(item.orderRef||item.id)===String(orderRef));if(known)state.selectedOrderId=known.id;render();}
     try{
-    const response = await call1C('/orders/get', { orderRef, orderId: orderRef }, { silent: true });
-    const raw = response.order || response.data?.order || response.data || response;
-    const mapped = API.mapOrder(raw);
+    const mapped = await readOrder(orderRef, sessionSnapshot());
     if (mapped.id) { mergeOrder(mapped); if (select&&selection===orderSelectionRevision) state.selectedOrderId = mapped.id; }
     return mapped;
     }finally{if(select&&selection===orderSelectionRevision){orderLoadingRef='';render();}}
@@ -1816,6 +1819,22 @@
     return completion;
   }
   const hasDocumentRef = ref => Boolean(String(ref || '').trim()) && !/^0{8}-0{4}-0{4}-0{4}-0{12}$/.test(String(ref));
+  async function loadDefectProcess(fresh, existingDocumentRef, session) {
+    const ref = fresh.orderRef || fresh.id;
+    const started = await call1C('/defects/start', {orderRef:ref,orderId:ref,existingDocumentRef,includeAttachmentContent:false}, {session});
+    const process = API.normalizeProcess(started, 'defectSheet');
+    if (!process.entries.length && Array.isArray(fresh.defects)) process.entries = API.normalizeProcess({entries:fresh.defects}, 'defectSheet').entries;
+    return process;
+  }
+  async function retainPendingDefectEntries(process, localSheet, session) {
+    if (localSheet?.documentRef !== process.documentRef || !localSheet.entries?.length) return;
+    const pending = await operationQueue.list(session.scope);
+    assertSession(session,session.scope);
+    const ids = new Set(pending.filter(item => item.kind === 'entry' && item.documentKey === process.documentRef).map(item => item.clientEntryId));
+    for (const local of localSheet.entries) {
+      if (ids.has(local.clientEntryId || local.id) && !process.entries.some(item => item.id === local.id || item.clientEntryId && item.clientEntryId === local.clientEntryId)) process.entries.push(local);
+    }
+  }
   async function ensureDefectSheet(order = currentOrder(), {refreshExisting = false} = {}) {
     if (!order) throw new Error('Выберите заказ-наряд');
     const session=sessionSnapshot();
@@ -1835,17 +1854,12 @@
     if (!refreshExisting && hasDocumentRef(order.defectDocumentRef)) return existing(order.defectDocumentRef, order.defects);
     const pending = (async () => {
       // Read the current order first; a stale list must not trigger creation.
-      const response = await call1C('/orders/get', {orderRef:ref,orderId:ref},{session});
-      const fresh = API.mapOrder(response.order || response.data?.order || response.data || response);
+      const fresh = await readOrder(ref,session);
       if ((fresh.orderRef || fresh.id) !== ref) throw new Error('Не удалось проверить действующий документ выбранного ЗН');
       const existingRef = fresh.defectDocumentRef || order.defectDocumentRef || order._defectSheet?.documentRef || '';
       if (!refreshExisting && hasDocumentRef(existingRef)) return existing(existingRef, fresh.defects || order.defects);
-      const started = await call1C('/defects/start', {orderRef:ref,orderId:ref,existingDocumentRef:existingRef,includeAttachmentContent:false},{session});
-      const process = API.normalizeProcess(started, 'defectSheet');
-      if (!process.entries.length && Array.isArray(fresh.defects)) process.entries = API.normalizeProcess({entries:fresh.defects}, 'defectSheet').entries;
-      const pending=await operationQueue.list(session.scope);assertSession(session,session.scope);
-      const ids=new Set(pending.filter(item=>item.kind==='entry'&&item.documentKey===process.documentRef).map(item=>item.clientEntryId));
-      for(const local of order._defectSheet?.entries||[])if(ids.has(local.clientEntryId||local.id)&&!process.entries.some(item=>item.id===local.id||item.clientEntryId&&item.clientEntryId===local.clientEntryId))process.entries.push(local);
+      const process = await loadDefectProcess(fresh,existingRef,session);
+      await retainPendingDefectEntries(process,order._defectSheet,session);
       return attach(process);
     })();
     pendingDefectSheets.set(ref,pending);
@@ -1869,12 +1883,13 @@
       const imageSource = entry.type === 'photo' || /^image\//i.test(file?.mimeType || '') ? defectImageSource(file) : '';
       const fileButton = imageSource
         ? `<button class="defect-photo-preview" data-action="defect-media" data-index="${index}" aria-label="${escAttr(file.fileName || 'Фото дефекта')}"><img src="${escAttr(imageSource)}" alt="${escAttr(file.fileName || 'Фото дефекта')}" loading="lazy"><span>${esc(file.fileName || 'Фото дефекта')}</span></button>`
-        : file ? `<button class="entry-file" data-action="defect-media" data-index="${index}"><span class="file-icon">${entry.type === 'video' ? '🎥' : '📷'}</span><span><b>${esc(file.fileName)}</b></span></button>` : '';
+        : file ? (/^(image|video)\//i.test(file.mimeType||'') ? `<button class="entry-file" data-action="defect-media" data-index="${index}"><span class="file-icon">${entry.type === 'video' ? '🎥' : '📷'}</span><span><b>${esc(file.fileName)}</b></span></button>` : `<span>${esc(file.fileName)}</span>`) : '';
+      const saveButton=file?`<button type="button" class="button" data-action="defect-download" data-index="${index}" aria-label="Скачать ${escAttr(file.fileName)}">Скачать</button>`:'';
       const verification = state.view === 'tech'
         ? `<label class="setting-row defect-entry-verification"><input type="checkbox" data-action="verify-defect-entry" data-index="${index}" ${entry.verified ? 'checked disabled' : ''}${entry.hasServerEntryRef ? '' : ' disabled'}>Проверено</label>`
         : '';
       const selection=state.view==='mp'&&forwarding?.eligible(entry)?`<label class="defect-forward-choice"><input type="checkbox" data-action="select-defect-forward" data-index="${index}"${forwarding.isSelected(index)?' checked':''}>Выбрать для пересылки</label>`:'';
-      return `<div class="entry" data-defect-entry="${index}" tabindex="0" aria-keyshortcuts="Shift+F10"><div class="entry-head"><span>${esc(entry.author || 'Сотрудник')}</span><span>${esc(FEATURES.dateTime(entry.createdAt))}</span></div>${entry.text ? `<div>${esc(entry.text)}</div>` : ''}${fileButton}${verification}${selection}</div>`;
+      return `<div class="entry" data-defect-entry="${index}" tabindex="0" aria-keyshortcuts="Shift+F10"><div class="entry-head"><span>${esc(entry.author || 'Сотрудник')}</span><span>${esc(FEATURES.dateTime(entry.createdAt))}</span></div>${entry.text ? `<div>${esc(entry.text)}</div>` : ''}${fileButton}${saveButton}${verification}${selection}</div>`;
     }).join('') : '<div class="empty">По этому ЗН ранее добавленных дефектов нет.</div>';
     const completionKey = `defects:${sheet.documentRef || ''}`;
     const completing = state.completionKey === completionKey && state.completionStatus?.stage !== 'error';
@@ -1913,31 +1928,47 @@
     } finally { pendingDefectVerifications.delete(key); }
   }
 
-  async function openDefectMedia(index,returnFocus) {
-    const context=sheetContext(),session=context.session;
-    const entry = currentOrder()?._defectSheet?.entries?.[index], file = entry?.file;
-    if (!file) return;
-    const mime = file.mimeType || 'application/octet-stream';
-    let url = file.downloadUrl,ownedUrl=false;
-    if(!url && file.contentBlob){url=URL.createObjectURL(file.contentBlob);ownedUrl=true;}
-    if(!url&&!file.contentBase64&&file.fileRef){
-      const media=mediaClient(session);
-      if(!media)return toast('Обновите приложение для открытия файла',true);
-      try{const sheet=context.order._defectSheet;const result=await media.attachment('/defects/start',{...authPayload(),max:maxContext(),miniApp:'ITUS',version:CONFIG.version,...orderPayloadFor(context.order),documentRef:sheet.documentRef,existingDocumentRef:sheet.documentRef,attachmentRef:file.fileRef,entryRef:entry.id,requestId:requestId()},file.sizeBytes);if(!sheetCurrent(context))return;url=result.url;}
-      catch(error){if(sheetCurrent(context))toast(error.message,true);return;}
+  async function defectAttachment(context,entry,preferTicket) {
+    const file=entry.file;
+    if(!(preferTicket&&file.fileRef&&file.sizeBytes>10*1024*1024)){
+      if(file.contentBlob)return {blob:file.contentBlob};
+      if(file.contentBase64)return {base64:file.contentBase64};
     }
-    if (!url && file.contentBase64) {
-      try {
-        const raw = atob(file.contentBase64.replace(/^data:[^,]*,/, ''));
-        const bytes = Uint8Array.from(raw, c => c.charCodeAt(0));
-        url = URL.createObjectURL(new Blob([bytes], {type:mime}));
-        ownedUrl=true;
-      } catch { return toast('Не удалось открыть вложение', true); }
+    if(file.downloadUrl&&(!file.fileRef||!preferTicket))return {url:file.downloadUrl};
+    if(!file.fileRef)throw Error('1С не передала ссылку или содержимое файла');
+    const media=mediaClient(context.session);
+    if(!media)throw Error('Подключение файлов недоступно');
+    const documentRef=context.order._defectSheet.documentRef;
+    try {
+      const result=await media.attachment('/defects/start',{...authPayload(),max:maxContext(),miniApp:'ITUS',version:CONFIG.version,...orderPayloadFor(context.order),
+        documentRef,existingDocumentRef:documentRef,attachmentRef:file.fileRef,entryRef:entry.entryRef||entry.id,requestId:requestId()},file.sizeBytes);
+      return {url:result.url,ticket:true,expires:Date.now()+9*60*1000};
+    } catch(error) {
+      const link=preferTicket&&sheetCurrent(context)&&context.order._defectSheet.documentRef===documentRef
+        &&context.order._defectSheet.entries.includes(entry)&&window.ITUS_ATTACHMENT_SAVE.selectedLinkOnMismatch(error,file);
+      if(link)return {url:link};
+      throw error;
     }
-    if (!url) return toast('1С не передала ссылку или содержимое файла', true);
-    if(!sheetCurrent(context)){if(ownedUrl)URL.revokeObjectURL(url);return;}
-    if (/^(image|video)\//.test(mime)) window.ITUS_DOCUMENT_MEDIA_VIEWER_CLIENT?.open({url,mimeType:mime,fileName:file.fileName,ownedUrl,returnFocus});
-    else { const link=document.createElement('a'); link.href=url; link.download=file.fileName||'attachment'; link.target='_blank'; link.click(); }
+  }
+
+  async function openDefectMedia(index,returnFocus,download=false) {
+    const context=sheetContext(),entry=context.order?._defectSheet?.entries?.[index],file=entry?.file;
+    if(!file)return;
+    const mimeType=file.mimeType||'application/octet-stream',fileName=file.fileName;
+    const saving=download||!/^(image|video)\//.test(mimeType);
+    const record=await defectAttachment(context,entry,saving);
+    if(!sheetCurrent(context))return;
+    const save=async(viewerCurrent=()=>true)=>{
+      const active=()=>viewerCurrent()&&sheetCurrent(context);
+      if(!active())return;
+      const refresh=record.ticket ? record.expires<=Date.now() : !saving&&file.fileRef&&(record.url||file.sizeBytes>10*1024*1024);
+      const source=refresh?await defectAttachment(context,entry,true):record;
+      return window.ITUS_ATTACHMENT_SAVE.save({fileName,mimeType,...source},active);
+    };
+    if(saving)return save();
+    const blob=record.blob||(record.base64&&window.ITUS_ATTACHMENT_SAVE.asBlob(record.base64,mimeType));
+    const url=blob?URL.createObjectURL(blob):record.url;
+    window.ITUS_DOCUMENT_MEDIA_VIEWER_CLIENT.open({url,mimeType,fileName,ownedUrl:Boolean(blob),returnFocus,onDownload:save});
   }
 
   async function openAcceptancePhotoSheet() {
@@ -2293,6 +2324,11 @@
     if(type==='app_update_available')return /^\d+\.\d+\.\d+$/.test(payload.version||'')&&/^\d{1,10}$/.test(String(payload.versionCode||''))&&Number(payload.versionCode)>0&&Number(payload.versionCode)<=2100000000?{type,eventId:String(payload.eventId||'app-update-'+payload.versionCode)}:null;
     const orderRef = String(payload?.orderRef || payload?.orderId || '').trim();
     const topicRef = String(payload?.topicRef || payload?.topicId || '').trim();
+    if (type === 'defect_complete') {
+      const documentRef = String(payload.documentRef || payload.payload?.documentRef || '').trim();
+      return hasDocumentRef(orderRef) && hasDocumentRef(documentRef)
+        ? {type,orderRef,documentRef,eventId:String(payload.eventId || payload.notificationId || '')} : null;
+    }
     if (type === 'internal_chat_message') return topicRef ? {type,topicRef,eventId:String(payload?.eventId || payload?.notificationId || payload?.messageId || '')} : null;
     if (type === 'quality_control_requested') return orderRef ? {type,orderRef,payload:payload?.payload,message:payload?.message,eventId:String(payload?.eventId || payload?.notificationId || '')} : null;
     if (type === 'new_messages') return topicRef ? {type,topicRef,eventId:String(payload?.eventId || payload?.notificationId || payload?.messageId || '')} : null;
@@ -2303,7 +2339,7 @@
     const target = normalizePushTarget(data);
     return target?.type === 'internal_chat_message' ? Boolean(messenger?.refreshInternalThreadFromPush?.(target.topicRef)) : false;
   }
-  function pushTargetKey(target) { return target.eventId || `${target.type}:${target.topicRef || target.orderRef || ''}`; }
+  function pushTargetKey(target) { return target.eventId || `${target.type}:${target.topicRef || target.orderRef || ''}:${target.documentRef || ''}`; }
   async function openQualityPushTarget(target) {
     if (!state.views.tech) throw new Error('Выходной контроль недоступен для вашей роли');
     await loadSingleOrder(target.orderRef);
@@ -2314,7 +2350,35 @@
     render();
     toast(target.message || 'Открыт запрос выходного контроля');
   }
+  async function openCompletedDefectPushTarget(target) {
+    const allowed = ['orders','mp','executor','tech'];
+    const view = [state.view === 'orders' ? viewForCurrentUser() : state.view, viewForCurrentUser(), ...allowed]
+      .find(candidate => allowed.includes(candidate) && state.views[candidate]);
+    if (!view) throw new Error('Заказ-наряды недоступны для вашей роли');
+    const session = sessionSnapshot(), context = sheetContext(), previousView = state.view;
+    const selection = ++orderSelectionRevision;
+    orderLoadingRef = '';
+    const current = () => selection === orderSelectionRevision && sheetCurrent(context) && state.view === previousView
+      && (!target.activationId || ENVIRONMENTS?.accepts(target, state.userId));
+    const order = await readOrder(target.orderRef,session);
+    if (!current()) return false;
+    if ((order.orderRef || order.id) !== target.orderRef) throw new Error('Заказ-наряд не найден или недоступен');
+    if (order.defectDocumentRef !== target.documentRef) throw new Error('Дефектовка не найдена или не соответствует заказ-наряду');
+    const process = await loadDefectProcess(order,target.documentRef,session);
+    if (!current()) return false;
+    if (process.documentRef !== target.documentRef) throw new Error('1С вернула другую дефектовочную ведомость');
+    const localOrder = state.orders.find(item => (item.orderRef || item.id) === target.orderRef);
+    await retainPendingDefectEntries(process,localOrder?._defectSheet,session);
+    if (!current()) return false;
+    mergeOrder(order);
+    state.selectedOrderId = order.id;
+    currentOrder()._defectSheet = process;
+    state.view = view;
+    render(); renderDefectSheet();
+    return true;
+  }
   async function applyPushTarget(target) {
+    if (target.type === 'defect_complete') return openCompletedDefectPushTarget(target);
     if(target.type==='app_update_available'){appUpdater?.show();return;}
     if (target.type === 'internal_chat_message') {
       if (!state.views.chat) throw new Error('Внутренние чаты недоступны для вашей роли');
@@ -2339,19 +2403,24 @@
     return openPushTarget(target, {alreadyQueued:true});
   }
   async function openPushTarget(data, {alreadyQueued=false} = {}) {
-    if(ENVIRONMENTS&&!alreadyQueued&&!ENVIRONMENTS.accepts(data?.data||data))return false;
-    const target = normalizePushTarget(data);
+    const payload = data?.data || data;
+    if (ENVIRONMENTS && !ENVIRONMENTS.accepts(payload, state.userId)) return false;
+    const target = alreadyQueued ? data : normalizePushTarget(payload);
     if (!target) { toast('В Push-уведомлении нет корректной цели', true); return false; }
+    if (ENVIRONMENTS) Object.assign(target,{environment:payload.environment,activationId:payload.activationId});
     if (!state.userId || !state.initialized) {
       pendingPushTarget = target;
       if (!state.userId) toast('Войдите в приложение, чтобы открыть Push-уведомление');
       return false;
     }
     const key = pushTargetKey(target);
-    if (!alreadyQueued && handledPushTargets.has(key)) return true;
+    if (handledPushTargets.has(key)) return true;
     handledPushTargets.add(key);
     if (handledPushTargets.size > 100) handledPushTargets.delete(handledPushTargets.values().next().value);
-    try { await applyPushTarget(target); return true; }
+    try {
+      if (await applyPushTarget(target) === false) { handledPushTargets.delete(key); return false; }
+      return true;
+    }
     catch (error) { handledPushTargets.delete(key); toast(error.message || 'Не удалось открыть Push-уведомление', true); return false; }
   }
   function localPushTarget(data){
@@ -2380,7 +2449,7 @@
 
   function showNotificationSettings() {
     const prefs = FEATURES.preferences(cacheOwner());
-    const labels = {new_messages:'Новые сообщения бота',executor_assigned:'Назначение исполнителем',executor_changed:'Изменение исполнителя',task_assigned:'Новая задача',quality_control_requested:'Запрос выходного контроля'};
+    const labels = {new_messages:'Новые сообщения бота',defect_complete:'Завершение дефектовки',executor_assigned:'Назначение исполнителем',executor_changed:'Изменение исполнителя',task_assigned:'Новая задача',quality_control_requested:'Запрос выходного контроля'};
     const types = FEATURES.typesFor(state.user);
     const native = nativePush();
     const deviceButton = native
@@ -2396,11 +2465,35 @@
       '<p class="tiny">На Android используется Firebase Push; в браузере — Web Push. Закрытые ключи хранятся только на сервере. В Windows разрешите уведомления Яндекс Браузера и отключите режим «Не беспокоить» для проверки.</p>');
   }
 
+  async function showPolledDefectNotification(event,session) {
+    const normalized = normalizePushTarget(event);
+    if (!normalized) return;
+    const target = localPushTarget(normalized);
+    const current = () => sessionCurrent(session) && (!ENVIRONMENTS || ENVIRONMENTS.accepts(target,session.userId));
+    if (!current()) return;
+    const url = new URL('./',document.baseURI);
+    url.searchParams.set('push','1');
+    for (const [key,value] of Object.entries(target)) url.searchParams.set(key,value);
+    const options = {body:event.message,tag:event.eventId,icon:new URL('./assets/itus-logo.png',document.baseURI).href,
+      data:{url:url.href,environment:target.environment,activationId:target.activationId}};
+    try {
+      const registration = await notificationRegistration();
+      if (!current()) return;
+      if (registration) { await registration.showNotification(event.title,options); return; }
+    } catch { /* Some desktop browsers only support page notifications. */ }
+    if (!current()) return;
+    const notification = new Notification(event.title,options);
+    notification.onclick = () => {
+      notification.close();
+      if (current()) { window.focus(); void openPushTarget(target); }
+    };
+  }
   async function pollNotifications() {
     const types = FEATURES.typesFor(state.user);
     if(state.views.chat&&state.chatCapabilities?.reactions)types.push('message_reaction_changed');
     if (!state.userId || !state.initialized || !types.length || state.polling) return;
     const userId = state.userId;
+    const session = sessionSnapshot();
     const unreadRevision = state.unreadRevision;
     state.polling = true;
     try {
@@ -2426,7 +2519,8 @@
         if (!types.includes(type)) continue;
         const event = {eventId:String(raw.eventId || raw.id || JSON.stringify(raw)), type,
           title:String(raw.title || 'Уведомление из 1С'),message:String(raw.message || raw.text || ''),
-          orderRef:String(raw.orderRef || raw.orderId || raw.payload?.orderRef || ''),payload:raw.payload || {}};
+          orderRef:String(raw.orderRef || raw.orderId || raw.payload?.orderRef || ''),
+          documentRef:String(raw.documentRef || raw.payload?.documentRef || ''),payload:raw.payload || {}};
         if (state.seenEvents.has(event.eventId)) continue;
         if (type === 'new_messages' && count === null && state.unreadRevision === unreadRevision) {
           const eventCount = FEATURES.unread(raw.payload || raw);
@@ -2438,7 +2532,9 @@
         if (!prefs[type]||window.ITUS_CHAT_PREFERENCES_CLIENT?.suppress({...raw,...event.payload,type:raw.type||raw.eventType})) continue;
         state.notifications.unshift(event);
         state.notifications = state.notifications.slice(0,100);
-        if (document.hidden && prefs.system && nativeNotifications && nativeNotifications.permission() === 'granted') {
+        if (type === 'defect_complete' && document.hidden && prefs.system) {
+          if (!webPushRegistered && 'Notification' in window && Notification.permission === 'granted') await showPolledDefectNotification(event,session);
+        } else if (document.hidden && prefs.system && nativeNotifications && nativeNotifications.permission() === 'granted') {
           nativeNotifications.show(event.title,event.message,event.eventId);
         } else if (document.hidden && prefs.system && !webPushRegistered && 'Notification' in window && Notification.permission === 'granted') {
           try {
@@ -2464,6 +2560,11 @@
     const event = state.notifications.find(item => item.eventId === eventId); if (!event) return;
     if (event.type === 'new_messages') return openPushTarget(event);
     if (event.type === 'quality_control_requested') return openQualityNotification(event);
+    if (event.type === 'defect_complete') {
+      const target = normalizePushTarget(event);
+      if (!target) throw new Error('В уведомлении нет ссылки на завершённую дефектовку');
+      return openCompletedDefectPushTarget(target);
+    }
     if (event.orderRef) { await loadSingleOrder(event.orderRef); state.view = event.type === 'executor_assigned' ? 'executor' : 'orders'; render(); }
   }
 
@@ -2734,6 +2835,7 @@
       if (action === 'defect-photo' || action === 'defect-video') return await openMediaPicker({ type:'defect' });
       if (action === 'send-defect-text') return await sendDefectText();
       if (action === 'defect-media') return await openDefectMedia(Number(button.dataset.index),button);
+      if (action === 'defect-download') return await openDefectMedia(Number(button.dataset.index),button,true);
       if (action === 'select-defect-forward') return window.ITUS_DEFECT_FORWARD_CLIENT?.toggle(Number(button.dataset.index),button.checked);
       if (action === 'defect-forward') return window.ITUS_DEFECT_FORWARD_CLIENT?.open();
       if (action === 'verify-defect-entry') return await verifyDefectEntry(Number(button.dataset.index),button);
@@ -2809,9 +2911,10 @@
     void window.ITUS_WEB_PUSH?.prepare().catch(() => {});
     const launch = new URL(window.location.href);
     if (launch.searchParams.get('push') === '1') {
-      const target = Object.fromEntries(['type','eventId','topicRef','topicId','orderRef','orderId','environment','activationId'].map(key => [key,launch.searchParams.get(key) || '']));
+      const keys = ['type','eventId','topicRef','topicId','orderRef','orderId','documentRef','environment','activationId'];
+      const target = Object.fromEntries(keys.map(key => [key,launch.searchParams.get(key) || '']));
       void openPushTarget(target);
-      for (const key of ['push','type','eventId','topicRef','topicId','orderRef','orderId','environment','activationId']) launch.searchParams.delete(key);
+      for (const key of ['push',...keys]) launch.searchParams.delete(key);
       window.history.replaceState(null,'',launch.href);
     }
   }
