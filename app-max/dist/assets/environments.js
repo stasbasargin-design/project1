@@ -62,15 +62,20 @@
     if(current&&current.userId===root.localStorage.getItem(authKey))await installation(media,'pause',{activationId:current.activationId});
     activation=null;root.localStorage.removeItem(activationKey);
   }
-  async function loadConfiguration(){
-    const options={cache:'no-store',signal:AbortSignal.timeout(12000)};
-    const response=await (root.ITUS_CONNECTION_CLIENT?.native?root.ITUS_CONNECTION_CLIENT.metadata(prefix+'/api/environments/config',options):root.fetch(prefix+'/api/environments/config',options));
+  async function loadConfiguration(startup=false){
+    const url=prefix+'/api/environments/config',client=root.ITUS_CONNECTION_CLIENT;
+    let response;
+    if(startup&&client?.native)response=await client.startupMetadata(url);
+    else {
+      const options={cache:'no-store',signal:AbortSignal.timeout(12000)};
+      response=await (client?.native?client.metadata(url,options):root.fetch(url,options));
+    }
     const result=await response.json();if(!response.ok||!result.success)throw Error('Не удалось проверить подключение к 1С');
     configuration=result.data;
     return configuration;
   }
   async function load(){
-    await loadConfiguration();
+    await loadConfiguration(true);
     if(!configuration[chosen])throw Error('Выбранная база 1С пока не подключена на сервере');
     if(!configuration.isolatedPush)throw Error('Сервер ещё не подготовлен к разделению уведомлений');
     return configuration;

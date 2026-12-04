@@ -563,7 +563,8 @@
     state.loading = true; state.error = ''; render();
     try {
       if(ENVIRONMENTS)await ENVIRONMENTS.load();
-      const auth = await call1C('/auth/max', authPayload(), { silent: true });
+      assertSession(session);
+      const auth = await call1C('/auth/max', authPayload(), {silent:true,session});
       assertSession(session);
       // Альфа-Авто может вернуть data как массив блоков: [{user:[...]},{availableTabs:[...]}].
       // Сначала объединяем эти блоки, чтобы имя, роль и вкладки не терялись.

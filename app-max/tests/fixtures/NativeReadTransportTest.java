@@ -26,6 +26,14 @@ public final class NativeReadTransportTest {
    if(!result.headers.get("X-ITUS-Diagnostics-Token").equals("fixture-write-only"))throw new AssertionError("Auth header missing");
    NativeReadTransport.read("https://max-test.ea-itus.ru/api/environments/config","{}",headers,4096,new NativeReadTransport.Job(),opener);
    if(!method.get().equals("GET")||!body.get().isEmpty())throw new AssertionError("Configuration is not a GET");
+   int configCount=count.get();
+   for(String path : Arrays.asList(base+"/auth/max", base+"/orders/list", base+"/defects/complete", "https://i-max.eazia.ru/api/diagnostics/events")) {
+    try {NativeReadTransport.readConfiguration(path,new NativeReadTransport.Job(),opener);throw new AssertionError("Config fallback opened other route");}
+    catch(IOException expected) {}
+   }
+   if(count.get()!=configCount)throw new AssertionError("Unexpected fallback request");
+   NativeReadTransport.readConfiguration("https://i-max.eazia.ru/api/environments/config",new NativeReadTransport.Job(),opener);
+   if(!method.get().equals("GET")||id.get()!=null||!body.get().isEmpty())throw new AssertionError("Fallback sent extra data");
    int before=count.get();status.set(422);result=NativeReadTransport.read(base+"/orders/list",raw,headers,4096,new NativeReadTransport.Job(),opener);
    if(result.status!=422||count.get()!=before+1)throw new AssertionError("Business validation retried");
    status.set(302);before=count.get();result=NativeReadTransport.read(base+"/orders/list",raw,headers,4096,new NativeReadTransport.Job(),opener);

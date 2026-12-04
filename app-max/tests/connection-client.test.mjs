@@ -1,3 +1,4 @@
+import './startup-config.test.mjs';
 import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import vm from 'node:vm';import {webcrypto} from 'node:crypto';
 const source=readFileSync(new URL('../assets/connection-client.js',import.meta.url),'utf8');
 let now=0,seq=0,context={userId:'',generation:0,scope:'production'},network={type:'wifi',connected:true,validated:true,generation:1},callback,listenerRemoved=false,recoverCount=0,recoverBehavior=async()=>true;

@@ -53,4 +53,4 @@ try{
    assert.equal((await restored.run('111',route,operation,async()=>Response.json({success:true}),{manual:true})).status,200);
  }
  console.log('Write ledger: explicit acknowledgement, durable uncertainty, deduplication, 422 and preconnect retry passed');
-}finally{await rm(folder,{recursive:true,force:true});}
+}finally{await rm(folder,{recursive:true,force:true,maxRetries:process.platform==='win32'?4:0,retryDelay:100});}

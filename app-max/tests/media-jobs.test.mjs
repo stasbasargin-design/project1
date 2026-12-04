@@ -138,4 +138,4 @@ try{
  for(let i=0;i<5;i++){const current=await failures.owned('111',j.id);current.nextAt=0;await failures.save(current);await failures.drain();}
  assert.deepEqual(attempts,Array(5).fill(envelope.requestId));assert.equal((await failures.owned('111',j.id)).state,'failed');
  console.log('Media jobs: private pairing, durable recovery, multipart validation, byte-exact full import, mixed dependencies, one completion, stable IDs, 422/409 and retry cap passed');
-}finally{await rm(folder,{recursive:true,force:true});}
+}finally{await rm(folder,{recursive:true,force:true,maxRetries:process.platform==='win32'?4:0,retryDelay:100});}

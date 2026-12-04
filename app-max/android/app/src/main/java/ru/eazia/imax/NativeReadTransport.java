@@ -57,6 +57,11 @@ public final class NativeReadTransport {
         if (!suffix.startsWith("api/1c/") || !ROUTES.contains(suffix.substring("api/1c".length()))) throw new IOException("NATIVE_ROUTE_REJECTED");
         return uri.toURL();
     }
+    public static Result readConfiguration(String value, Job job, Opener opener) throws Exception {
+        URL target = validate(value);
+        if (!target.getPath().endsWith("/api/environments/config")) throw new IOException("NATIVE_ROUTE_REJECTED");
+        return read(value, "", java.util.Collections.emptyMap(), 64 * 1024, job, opener);
+    }
     public static Result read(String url, String body, Map<String,String> headers, int limit, Job job, Opener opener) throws Exception {
         URL target = validate(url);
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);

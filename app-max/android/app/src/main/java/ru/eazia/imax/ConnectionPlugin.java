@@ -25,6 +25,7 @@ public class ConnectionPlugin extends Plugin {
     private ConnectivityManager.NetworkCallback callback;
     private final Map<String,NativeReadTransport.Job> jobs = new ConcurrentHashMap<>();
     private final ThreadPoolExecutor executor = new ThreadPoolExecutor(3,3,30,TimeUnit.SECONDS,new ArrayBlockingQueue<>(12));
+    private final ThreadPoolExecutor configExecutor = new ThreadPoolExecutor(1,1,30,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1));
     private String networkKey = "";
     private long generation;
     @Override public void load() {
@@ -62,7 +63,7 @@ public class ConnectionPlugin extends Plugin {
     @Override protected void handleOnDestroy() {
         if (callback != null) { try { manager.unregisterNetworkCallback(callback); } catch (RuntimeException ignored) {} }
         for (NativeReadTransport.Job job : jobs.values()) job.cancel("REQUEST_ABORTED");
-        jobs.clear();executor.shutdownNow();
+        jobs.clear();executor.shutdownNow();configExecutor.shutdownNow();
     }
     @PluginMethod public void status(PluginCall call) { call.resolve(snapshot()); }
     @PluginMethod public void cancel(PluginCall call) {
@@ -76,14 +77,17 @@ public class ConnectionPlugin extends Plugin {
         NativeReadTransport.Job job=new NativeReadTransport.Job();
         if (jobs.putIfAbsent(id,job) != null) { call.reject("NATIVE_REQUEST_BUSY","NATIVE_REQUEST_BUSY");return; }
         try {
-            executor.execute(() -> {
+            boolean defaultConfigNetwork = call.getBoolean("defaultConfigNetwork",false);
+            (defaultConfigNetwork ? configExecutor : executor).execute(() -> {
                 try {
                     snapshot(); Network network=manager.getActiveNetwork();
-                    if (network == null) throw new IOException("NETWORK_OFFLINE");
+                    if (network == null && !defaultConfigNetwork) throw new IOException("NETWORK_OFFLINE");
                     JSObject source=call.getObject("headers",new JSObject());Map<String,String> headers=new HashMap<>();
                     for (Iterator<String> keys=source.keys();keys.hasNext();) { String key=keys.next();headers.put(key,source.optString(key)); }
                     int limit=Math.max(1024,Math.min(16*1024*1024,call.getInt("maxBytes",4*1024*1024)));
-                    NativeReadTransport.Result result=NativeReadTransport.read(call.getString("url",""),call.getString("body","{}"),headers,limit,job,
+                    NativeReadTransport.Result result=defaultConfigNetwork
+                        ? NativeReadTransport.readConfiguration(call.getString("url",""),job,url -> (HttpURLConnection)url.openConnection())
+                        : NativeReadTransport.read(call.getString("url",""),call.getString("body","{}"),headers,limit,job,
                         url -> (HttpURLConnection)network.openConnection(url));
                     JSObject reply=new JSObject(),responseHeaders=new JSObject();
                     for (Map.Entry<String,String> header : result.headers.entrySet()) responseHeaders.put(header.getKey(),header.getValue());

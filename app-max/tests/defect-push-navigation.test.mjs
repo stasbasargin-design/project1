@@ -40,7 +40,10 @@ function client({launch, native = false, coldTap, tabs = ['orders','tech']} = {}
       }
       if(path === '/notifications/poll') data={events:fixture.events};
       const response={success:true,data};
-      return {ok:true,status:200,json:async()=>response,text:async()=>JSON.stringify(response)};
+      return {ok:true,status:200,json:async()=>{
+        if(path.endsWith('/environments/config'))await fixture.pauseConfig;
+        return response;
+      },text:async()=>JSON.stringify(response)};
     }
   });
   scope.window=scope;
@@ -81,6 +84,14 @@ for(const platform of ['web','android']) {
     await new Promise(resolve=>setImmediate(resolve));
     assert.equal(run.reads().length,4,'a warm Android tap also opens the document');
   }
+}
+{
+  const run=client({native:true,coldTap:target});
+  let release;run.fixture.pauseConfig=new Promise(resolve=>{release=resolve;});
+  run.app.setAuth('123','max');const oldInit=run.app.initialize();
+  await new Promise(resolve=>setImmediate(resolve));
+  run.app.setAuth('456','max');release();await oldInit;
+  assert.equal(run.calls.some(x=>x.path==='/auth/max'),false,'a previous startup must not start auth for a replacement session');
 }
 for(const [change,order,sheetRef,reads] of [
   [{documentRef:''},baseline,'doc-9',[]],
